@@ -254,6 +254,9 @@ not the acoustic codebook trainer.** F5 pretrained weights are CC BY-NC
 (noncommercial), its engine needs suitable hardware, and a checkpoint
 must actually be produced before claiming that a personal voice is
 trained. See [personal TTS training](docs/personal-tts-training.md).
+On the AMD RX 6700 XT workstation, use the validated ROCm-specific setup
+rather than a generic CUDA Torch install; see
+[F5 ROCm setup and runtime verification](docs/f5-rocm-setup.md).
 
 The workbench never sends recorded audio to an external API; ASR
 pretrained model weights may download initially, but speech processing

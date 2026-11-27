@@ -18,6 +18,7 @@ from threading import RLock
 from uuid import uuid4
 from shutil import rmtree,copyfile
 import csv,json,os,re,subprocess,sys,time,wave
+from .f5_runtime import runtime_info, accelerator_subprocess_env
 
 
 HEX = re.compile(r"^[a-f0-9]{32}$")
@@ -106,9 +107,11 @@ class VoiceTTSService:
         return result
 
     def engine_status(self):
+        info=runtime_info(REPO)
         installed=(F5_PY.is_file() and
                    (F5_REPO/"src/f5_tts/train/finetune_cli.py").is_file() and
-                   (REPO/".f5-venv/.phonelink-ready").is_file())
+                   bool(info))
+        gpu_verified=installed and info.get("gpu_verified") is True
         return {
             "backend":"F5-TTS v1 pretrained fine-tune",
             "installed":installed,
@@ -116,8 +119,14 @@ class VoiceTTSService:
             "checkout":str(F5_REPO) if installed else None,
             "weights_license":"CC BY-NC 4.0 (noncommercial) / F5-TTS code MIT",
             "repro_setup":"scripts/setup_f5_tts.sh",
-            "gpu_verified":False,
-            "note":"The engine is optional. Model fine-tuning needs GPU resources and separately installed pretrained weights; a prepared dataset is not a trained TTS model.",
+            "gpu_verified":gpu_verified,
+            "torch_version":info.get("torch_version") if installed else None,
+            "torch_backend":info.get("backend") if installed else None,
+            "note":("Python import and a GPU tensor operation passed. Pretrained weights "
+                    "are still downloaded separately when needed."
+                    if gpu_verified else
+                    "F5-TTS GPU runtime is not verified. Fine-tuning requires a compatible "
+                    "GPU and all retained clips to have reviewed transcripts."),
         }
 
     def jobs_list(self):
@@ -174,7 +183,12 @@ class VoiceTTSService:
             process=subprocess.run(["bash",str(script)],cwd=REPO,
                 stdout=fd,stderr=subprocess.STDOUT,timeout=3600)
         if process.returncode:
-            raise TTSLabError("F5 runtime installation failed; see private setup.log")
+            # The UI should explain the actionable cause without exposing the
+            # full private setup log or copying a long traceback into errors.
+            lines=target.read_text(encoding="utf-8",errors="replace").splitlines()
+            tail=next((line.strip() for line in reversed(lines) if line.strip()),
+                      "setup command failed")
+            raise TTSLabError("F5 setup failed: "+tail[-220:]+"; see private setup.log")
         if not self.engine_status()["installed"]:
             raise TTSLabError("Setup exited without a verified F5 runtime marker")
         return self.engine_status()
@@ -346,8 +360,11 @@ class VoiceTTSService:
     def finetune(self,sid,epochs=1):
         if type(epochs) is not int or epochs not in (1,5,20,50):
             raise TTSLabError("Select 1, 5, 20 or 50 total epochs")
-        if not self.engine_status()["installed"]:
+        status=self.engine_status()
+        if not status["installed"]:
             raise TTSLabError("F5-TTS engine not installed. Run scripts/setup_f5_tts.sh on the workstation first.",409)
+        if not status["gpu_verified"]:
+            raise TTSLabError("F5-TTS GPU operation not verified; refusing to launch fine-tuning",409)
         self.validate_training(sid)
         return self._job("finetune",sid,epochs)
 
@@ -362,6 +379,7 @@ class VoiceTTSService:
             (folder/"f5_data").mkdir(exist_ok=True)
             dst.symlink_to(folder/"f5_data",target_is_directory=True)
         env=os.environ.copy()
+        env.update(accelerator_subprocess_env(REPO))
         env["PYTHONPATH"]=str(F5_REPO/"src")+os.pathsep+str(REPO)
         env["WANDB_MODE"]="disabled"
         env["HF_HUB_DISABLE_TELEMETRY"]="1"
@@ -441,7 +459,9 @@ class VoiceTTSService:
         pid=uuid4().hex
         out=target_dir/(pid+".wav")
         self._update(jid,progress="Synthesizing new speech with "+("fine-tuned" if finetuned else "pretrained")+" F5-TTS")
-        env=os.environ.copy();env["PYTHONPATH"]=str(F5_REPO/"src")+os.pathsep+str(REPO)
+        env=os.environ.copy()
+        env.update(accelerator_subprocess_env(REPO))
+        env["PYTHONPATH"]=str(F5_REPO/"src")+os.pathsep+str(REPO)
         input_obj={
             "reference_audio":str(self.clip_path(sid,ref["id"])),
             "reference_text":ref["transcript"],
