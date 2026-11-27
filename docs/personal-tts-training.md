@@ -181,6 +181,23 @@ Successful sample and worker reads do not by themselves prove one full epoch
 fits GPU memory or produces a valid checkpoint. Review the private
 finetune.log after a controlled retry.
 
+### Why the synthesis button looks busy
+
+Starting F5-TTS speech generation launches a separate GPU process and loads
+large pretrained or adapted model weights. On the workstation, even a short
+sentence can spend a minute or two loading before it returns a WAV.
+
+The web interface now changes the button label to **Queued** or
+**Generating**, with elapsed time, while checking the server job every 1.6
+seconds. Each status request has a 12-second network timeout and the initial
+synthesis request has a 15-second timeout. The button resets on success or
+error, rather than remaining disabled after a stalled network request.
+
+A connection timeout is not equivalent to cancelling synthesis. The
+workstation job may continue independently, so refresh the page and check the
+result or job status before submitting another request. F5 jobs run one at a
+time in the workbench to avoid simultaneous GPU resource contention.
+
 ### Quality limitations
 
 A roughly 6–7-minute personal speech sample is short for full fine-tuning

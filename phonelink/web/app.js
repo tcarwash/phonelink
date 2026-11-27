@@ -771,16 +771,34 @@ function renderVoiceReviews(){
     list.append(card);
   }
 }
-async function pollVoiceJob(jobId,which,deadlineMs=30*60*1000){
+async function voiceRequestWithTimeout(path,options={},timeoutMs=12000){
+  // A hung fetch used to strand voiceState.busy and the disabled TTS button.
+  const controller=new AbortController();
+  const timer=setTimeout(()=>controller.abort(),timeoutMs);
+  try{
+    return await api(path,{...options,signal:controller.signal});
+  }catch(e){
+    if(e.name==="AbortError"){
+      throw Error("Lost contact with the TTS server. The job may still be running; refresh to reconnect before requesting another synthesis.");
+    }
+    throw e;
+  }finally{clearTimeout(timer);}
+}
+async function fetchVoiceJob(jobId,timeoutMs=12000){
+  return voiceRequestWithTimeout("/api/voice-tts/jobs/"+jobId,{},timeoutMs);
+}
+async function pollVoiceJob(jobId,which,deadlineMs=30*60*1000,onProgress=null){
   const started=Date.now();
   while(Date.now()-started<deadlineMs){
-    const j=await api("/api/voice-tts/jobs/"+jobId);
-    voiceMsg(which,j.progress||j.status);
+    const j=await fetchVoiceJob(jobId);
+    const elapsed=Math.floor((Date.now()-started)/1000);
+    voiceMsg(which,(j.progress||j.status)+" · "+elapsed+"s elapsed");
+    if(onProgress)onProgress(j,elapsed);
     if(j.status==="complete")return j.result;
     if(j.status==="error")throw Error(j.error||"TTS job failed");
     await new Promise(resolve=>setTimeout(resolve,1600));
   }
-  throw Error("Job continues on the workstation; reload the status and logs.");
+  throw Error("TTS polling timed out. The server job might still be running; refresh before submitting another job.");
 }
 async function prepareVoiceTTS(){
   if(!state.session||voiceState.busy)return;
@@ -834,23 +852,38 @@ async function showVoiceTrainingLog(){
 }
 async function speakPersonalTts(){
   if(!state.session||voiceState.busy)return;
-  voiceState.busy=true;byId("voiceSpeak").disabled=true;
+  const button=byId("voiceSpeak");
+  const idleLabel=button.textContent;
+  voiceState.busy=true;
+  button.disabled=true;
+  button.setAttribute("aria-busy","true");
+  button.textContent="Queuing synthesis…";
+  voiceMsg("voiceSpeakStatus","Submitting TTS request; the first model load can take several minutes.");
   try{
-    const task=await api(voiceUrl()+"/speak",{
+    const task=await voiceRequestWithTimeout(voiceUrl()+"/speak",{
       method:"POST",headers:{"Content-Type":"application/json"},
       body:JSON.stringify({
         text:byId("voiceText").value,
         finetuned:byId("voiceModelMode").value==="fine"
       })
+    },15000);
+    voiceState.activeJob=task.id;
+    voiceMsg("voiceSpeakStatus","Synthesizing locally; model startup can take a couple of minutes.");
+    const result=await pollVoiceJob(task.id,"voiceSpeakStatus",20*60*1000,(job,elapsed)=>{
+      button.textContent=(job.status==="queued"?"Queued":"Generating")+" · "+elapsed+"s";
     });
-    voiceMsg("voiceSpeakStatus","Synthesizing speaker-conditioned TTS locally…");
-    const result=await pollVoiceJob(task.id,"voiceSpeakStatus",20*60*1000);
     setPlayer("voiceOutputAudio",result.audio_url);
     show("voiceOutputAudio",true);
     voiceMsg("voiceSpeakStatus",
       "Synthesized using "+result.model+" with a reviewed reference clip. Listen critically for similarity and intelligibility.","success");
   }catch(e){voiceMsg("voiceSpeakStatus",e.message,"error");}
-  finally{voiceState.busy=false;byId("voiceSpeak").disabled=false;}
+  finally{
+    voiceState.activeJob=null;
+    voiceState.busy=false;
+    button.removeAttribute("aria-busy");
+    button.textContent=idleLabel;
+    button.disabled=!state.session||!voiceState.status?.has_dataset||!voiceState.status?.engine?.installed;
+  }
 }
 async function setupPersonalTtsEngine(){
   if(!state.session||voiceState.busy)return;
