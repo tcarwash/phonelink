@@ -299,6 +299,16 @@ class VoiceTTSService:
             found=next((x for x in manifest["clips"] if x["id"]==cid),None)
             if found is None:raise TTSLabError("TTS clip not found",404)
             found.update(transcript=value,reviewed=(reviewed if split!="exclude" else False),split=split)
+            # Train/validation must be grouped by original recording. Change
+            # only the split of non-excluded siblings; leave every sibling's
+            # transcript and approval state untouched. A single excluded
+            # clip remains excluded even when its source is re-assigned.
+            if split in ("train", "validation"):
+                for sibling in manifest["clips"]:
+                    if (sibling["id"] != cid
+                            and sibling["source_recording_id"] == found["source_recording_id"]
+                            and sibling["split"] != "exclude"):
+                        sibling["split"] = split
             atomic_json(folder/"review.json",manifest)
             return found
 

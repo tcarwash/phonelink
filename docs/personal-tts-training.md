@@ -19,6 +19,10 @@ speaker session. Select **Personal voice TTS**.
    transcript. Nothing is auto-approved. Click the checkbox to explicitly
    approve that exact text as spoken. Keep clips in Training or place
    whole source recordings in held-out Validation, or Exclude them.
+   Changing Training or Validation for a clip now updates the split for
+   **all non-excluded clips from its original recording**, while preserving
+   sibling transcripts and approvals. Excluding a clip affects only that
+   clip. This enforces independent source-recording holdouts.
 3. **Export.** The review-gated export writes local
    `train_metadata.csv` and `validation_metadata.csv`, with exact
    audio paths and corrected texts. Source recordings are kept separate
@@ -44,6 +48,33 @@ speaker session. Select **Personal voice TTS**.
 The application does not claim a voice is trained until a real checkpoint
 exists. A prepared dataset or an LPC codebook is never displayed as a
 finished personal TTS model.
+
+### Repair existing mixed-source splits without losing review work
+
+Earlier UI versions permitted a short clip from an original recording to be
+assigned to validation even while another clip from that same original
+recording remained in training. This is an evaluation leak: the two sets are
+not independent despite having different clip filenames.
+
+Run this **read-only** preview to inspect a proposed source-grouped repair:
+
+~~~sh
+.venv/bin/python scripts/repair_f5_splits.py --session-id YOUR_32_HEX_SESSION_ID
+~~~
+
+If the suggested counts and held-out sources are appropriate, use the same
+command with `--apply`. It backs up the private review manifest with mode
+0600, then atomically updates **only train/validation split fields**.
+Previously reviewed transcripts, review statuses, source references,
+audio files, and individually excluded clips are all preserved.
+
+The planner retains any already-disjoint train/validation recordings, prefers
+a roughly 10–20% held-out fraction by **speech duration** with eight or more
+held-out clips when feasible, minimizes reassigned clips, and favors more
+independent validation sources. It never starts fine-tuning. After repair,
+use the normal **Validate & export F5 dataset** button. Future clip reviews
+automatically keep all non-excluded clips of a source recording in the same
+training/validation group, preventing recurrence.
 
 ## Current personal sample
 
@@ -91,24 +122,26 @@ or speaker model checkpoint. Private assets live in:
 
 ### Hardware caveat
 
-The development desktop has an **AMD RX 6700 XT** with a working
-ROCm 7.2 PyTorch environment in a different virtualenv. This F5 runtime
-is deliberately isolated. The initial default installer attempted
-large NVIDIA/CUDA wheels, which **do not match this AMD workstation**;
-that default download was stopped before installation. The setup script
-now refuses to select CUDA automatically on AMD. The user can explicitly
-try `PHONELINK_TORCH_BACKEND=rocm6.3 bash scripts/setup_f5_tts.sh`,
-but **ROCm 6.3 wheels have not been verified** with this existing
-ROCm 7.2 device/runtime; the correct path may be reusing or aligning
-the working ROCm PyTorch runtime. No F5 pretrained checkpoint has yet
-been fine-tuned on this workstation.
+The development desktop has an **AMD RX 6700 XT**. Its separate
+isolated F5 virtual environment has now been validated with
+**PyTorch 2.9.1+rocm6.3**, the card-specific
+`HSA_OVERRIDE_GFX_VERSION=10.3.0` workaround, a real GPU matrix
+operation and a successful F5 API import. The first generic Linux
+installer attempt correctly refused CUDA wheels on AMD; the updated
+`bash scripts/setup_f5_tts.sh` selects the ROCm backend for this
+specific PCI device and verifies actual GPU execution before
+marking F5 ready. The pretrained F5 model checkpoint is still a
+separate download; GPU readiness is **not** proof of trained voice
+quality or checkpoint availability.
 
-The installer requires a visible accelerator before it marks the
-runtime ready. CPU-only setup requires explicit
-`PHONELINK_ALLOW_CPU_TTS=1`; CPU fine-tuning is potentially
-impractically slow. The first one-epoch smoke test must establish
-actual hardware support, resource use and checkpoint generation.
-Do not claim a trained personal voice before that occurs.
+The optional F5 environment is linked from `.f5-venv` to a
+private user directory on the same filesystem as the uv cache,
+avoiding unnecessary multi-gigabyte copies. CPU-only setup requires
+explicit `PHONELINK_ALLOW_CPU_TTS=1`, and the workbench refuses
+fine-tuning without verified GPU execution. A one-epoch test must
+still establish checkpoint generation and actual model quality
+on approved transcripts. Do not claim a trained personal voice
+before that occurs. See [ROCm setup](f5-rocm-setup.md).
 
 ### Quality limitations
 

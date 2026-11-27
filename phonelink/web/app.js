@@ -680,11 +680,13 @@ async function refreshVoiceTTS(){
        seconds(duration)+" of private audio • "+(data.has_dataset?"TTS clips prepared":"TTS clips not prepared"));
   const engine=data.engine;
   text("voiceEngineStatus",engine.installed
-    ? "F5 checkout and Python environment found. GPU support and pretrained checkpoint downloads must still be verified. Noncommercial pretrained weights."
+    ? (engine.gpu_verified
+      ? "F5-TTS GPU runtime verified ("+(engine.torch_version||"PyTorch")+"). Pretrained checkpoint download and generation still need validation. Noncommercial pretrained weights."
+      : "F5 checkout and Python environment found, but GPU operation has not been verified. Fine-tuning remains blocked.")
     : "F5-TTS is not installed yet. Run scripts/setup_f5_tts.sh on the workstation before fine-tuning or personal TTS generation. Preparing and correcting transcripts works without it.");
   byId("voicePrepare").disabled=data.has_dataset||voiceState.busy;
   byId("voiceSetup").disabled=engine.installed||voiceState.busy;
-  byId("voiceTrain").disabled=!data.has_dataset||!engine.installed||voiceState.busy;
+  byId("voiceTrain").disabled=!data.has_dataset||!engine.gpu_verified||voiceState.busy;
   byId("voiceExport").disabled=!data.has_dataset||voiceState.busy;
   byId("voiceSpeak").disabled=!data.has_dataset||!engine.installed||voiceState.busy;
   if(data.has_dataset){
@@ -708,7 +710,8 @@ function renderVoiceReviews(){
   const valid=clips.filter(x=>x.split==="validation"&&x.reviewed);
   text("voiceReviewSummary",
       clips.length+" clips • "+pending.length+" need review • "+
-      train.length+" training approved • "+valid.length+" validation approved");
+      train.length+" training approved • "+valid.length+" validation approved"+
+      " • Train/validation assignments apply to an entire original recording.");
   const filter=byId("voiceReviewFilter").value;
   const view=clips.filter(x=>filter==="all"||(filter==="unreviewed"
     ?x.split!=="exclude"&&!x.reviewed:x.split===filter));
