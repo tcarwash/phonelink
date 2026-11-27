@@ -159,6 +159,28 @@ implement direct speech-to-phoneme recognition.
 
 See [v3 radio-word and microphone results](docs/radio-word-v3.md).
 
+## Preliminary phoneme timing from existing voice recordings
+
+We can reuse the private 23-source / 75-clip workbench dataset without
+re-recording. The offline preview tool runs local Whisper word timing,
+Sotto pronunciation/duration priors, and direct acoustic F0/energy analysis.
+**Within-word phoneme boundaries remain heuristic estimates**, and none of
+the unreviewed transcripts are labeled as ground truth.
+
+~~~sh
+.venv/bin/python scripts/preliminary_align.py --max-clips 8 \
+    --out datasets/alignments/8-clip-preliminary
+
+# Expand the same experiment to the entire existing collection
+.venv/bin/python scripts/preliminary_align.py --max-clips 0 \
+    --out datasets/alignments/all-preliminary
+~~~
+
+Per-clip candidate JSON, a summary CSV, a flagged-word review queue and the
+ASR hypotheses stay entirely under ignored datasets/alignments/.
+The existing recordings and review manifest are untouched.
+See [preliminary phoneme alignment notes](docs/preliminary-phoneme-alignment.md).
+
 ## Test against HF channels with RFSim
 
 ```sh
