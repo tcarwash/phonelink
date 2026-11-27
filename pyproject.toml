@@ -20,6 +20,9 @@ emu = ["unicorn>=2.1,<3"]
 [project.scripts]
 phonelink = "phonelink.cli:main"
 
+[tool.setuptools]
+packages = ["phonelink"]
+
 [tool.setuptools.package-data]
 phonelink = ["data/*.json"]
 
