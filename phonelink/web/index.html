@@ -15,7 +15,7 @@
     <section id="setup" class="setup-card">
       <div class="eyebrow">DATASET COLLECTION / 01</div>
       <h1>Your voice, captured naturally.</h1>
-      <p>Read a few prompts, speak in your normal accent, and include the pauses and little "uh"s you would use on air. Every take stays on this computer until you export it.</p>
+      <p>Start with one natural 3–4 minute reading to establish a core voice sample. Eight short refinements are optional, and the full research library stays tucked away under Advanced. Speak in your normal accent; pauses, laughs and "uhhs" are useful data.</p>
       <div class="field-row">
         <label class="field"><span>Speaker callsign</span><input id="callsign" placeholder="e.g. AG7SU" autocapitalize="characters" autocomplete="off" spellcheck="false" maxlength="24"></label>
         <label class="field"><span>Session note (optional)</span><input id="sessionNotes" placeholder="Mic, room, or radio setup" maxlength="500"></label>
@@ -42,13 +42,19 @@
         </div>
       </div>
       <div class="progress-area">
-        <div class="progress-head"><strong id="progressCount">0 / 0 prompts</strong><span id="takeCount">0 takes saved</span></div>
+        <div class="progress-head"><strong id="progressCount">Core recording needed</strong><span id="takeCount">0 / 8 refinements • 0 takes saved</span></div>
         <div class="progress-track"><div id="progressFill"></div></div>
       </div>
       <div class="columns">
         <aside class="prompt-sidebar">
-          <div class="sidebar-header"><h2>Prompt library</h2><span id="promptTotal"></span></div>
-          <label class="field"><span>Category</span><select id="categoryFilter"><option value="all">All prompts</option></select></label>
+          <div class="sidebar-header"><h2>Voice enrollment</h2><span id="promptTotal"></span></div>
+          <div class="tier-switch" role="group" aria-label="Prompt stage">
+            <button id="coreTier" class="tier-button active" aria-pressed="true">1 · Core <span>Required</span></button>
+            <button id="refineTier" class="tier-button" aria-pressed="false">2 · Refine <span>Optional</span></button>
+            <button id="advancedTier" class="tier-button" aria-pressed="false">Advanced <span>68 prompts</span></button>
+          </div>
+          <p id="tierDescription" class="tier-description">One 3–4 minute reading. You can save partial takes, but the core is complete after a kept take of at least 2½ minutes.</p>
+          <label class="field hidden" id="categoryField"><span>Advanced category</span><select id="categoryFilter"><option value="all">All advanced prompts</option></select></label>
           <div id="promptList" class="prompt-list" aria-label="Select a prompt"></div>
         </aside>
         <div class="workspace">
@@ -59,6 +65,7 @@
             </div>
             <p id="promptText" class="prompt-text"></p>
             <p class="hint" id="promptHint">Use your normal voice. This is not a speaking exam.</p>
+            <p class="timing-hint" id="timingHint"></p>
             <div class="prompt-actions">
               <button id="previousPrompt" class="secondary">← Previous</button>
               <button id="nextPrompt" class="secondary">Skip / Next →</button>
@@ -91,7 +98,7 @@
           </div>
         </div>
       </div>
-      <div class="footer-note">For reproducible research, keep your microphone placement consistent across a session. You can mark takes rejected or permanently delete them. An export includes all remaining takes and their review status.</div>
+      <div class="footer-note">For reproducible research, keep your microphone placement consistent across a session. You can mark takes rejected or permanently delete them. Core completion is a collection milestone, not a voice-model quality guarantee. Partial exports remain available and rejected takes retain their review status.</div>
     </section>
   </main>
   <script src="/assets/app.js" defer></script>

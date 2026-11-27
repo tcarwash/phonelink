@@ -10,6 +10,9 @@ HF/VHF/UHF, with eventual standalone K6 receiver and transmitter support.
 
 - A standalone local web workbench runs via `python -m phonelink.workbench`.
   Workbench recordings stay inside `./datasets/` and never enter Git.
+  Guided enrollment is one 3–4 minute core passage, eight optional short
+  refinements, and the original 68 prompt library under Advanced. Keep
+  core completion distinct from partial export and voice model quality.
 - Capture source PCM WAV before 16k/8k downsampling; use explicit opt-in
   speaker permission, train/validation separation, and quality measurements.
 - Never put callsign, profile ID, or speaker embedding in acoustic vocoder

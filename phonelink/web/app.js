@@ -1,7 +1,7 @@
 "use strict";
 const byId = (id) => document.getElementById(id);
 const state = {
-  session: null, selected: null, category: "all", capture: null,
+  session: null, selected: null, tier: "core", category: "all", capture: null,
   previewBlob: null, previewUrl: null, processing: false
 };
 
@@ -35,12 +35,15 @@ function clearPreview() {
 }
 function promptCompleteIds() {
   if (!state.session) return new Set();
-  return new Set(state.session.recordings
+  const completed = new Set(state.session.recordings
     .filter((r) => r.status === "keep").map((r) => r.prompt_id));
+  if (!state.session.enrollment.core_complete) completed.delete("core-enrollment-01");
+  return completed;
 }
 function visiblePrompts() {
   if (!state.session) return [];
-  return state.session.prompts.filter(p => state.category === "all" || p.category === state.category);
+  return state.session.prompts.filter(p => p.tier === state.tier &&
+    (state.tier !== "advanced" || state.category === "all" || p.category === state.category));
 }
 function selectPrompt(promptId) {
   if (isBusy()) {
@@ -49,14 +52,23 @@ function selectPrompt(promptId) {
   }
   const p = state.session.prompts.find(x => x.id === promptId);
   if (!p) return;
+  if (state.previewBlob && !confirm("Discard your unsaved audio preview and switch prompts?")) return;
   state.selected = p.id;
   clearPreview();
   text("promptText", p.text);
+  byId("promptText").classList.toggle("core-script", p.tier === "core");
   text("promptCategory", p.category.toUpperCase());
-  text("promptKind", p.kind === "spontaneous" ? "SPEAK FREELY" : "READ ALOUD");
-  text("promptHint", p.kind === "spontaneous"
-    ? "Use your own words. Hesitations, pauses and your usual accent are all welcome."
-    : "Read naturally—not too slowly and not like a synthetic voice. Pauses and fillers are fine.");
+  text("promptKind", p.tier === "core" ? "3–4 MIN · CORE" :
+       (p.kind === "spontaneous" ? "SPEAK FREELY" : "READ ALOUD"));
+  text("promptHint", p.tier === "core"
+    ? "Read this once, at a comfortable pace. Natural pauses, accents and mistakes are welcome. You can scroll while recording."
+    : p.kind === "spontaneous"
+      ? "Use your own words. Natural pauses and filler sounds are valuable."
+      : "Read naturally—not too slowly and not like a synthetic voice. Pauses and fillers are fine.");
+  text("timingHint", p.tier === "core"
+    ? "Target 3–4 minutes (about 450 words); one kept take ≥ 2½ minutes marks the core complete. Maximum 5 minutes."
+    : p.tier === "refine" ? "Optional refinement · roughly 15–25 seconds."
+    : "Advanced research prompt · optional.");
   const list = visiblePrompts();
   const i = list.findIndex(x => x.id === p.id);
   text("promptPosition", i >= 0 ? (i+1)+" of "+list.length : "Selected prompt");
@@ -70,10 +82,42 @@ function selectPrompt(promptId) {
 function movePrompt(step) {
   const list = visiblePrompts();
   if (!list.length) return;
+  if (state.tier === "core" && step > 0) { setTier("refine"); return; }
   let at = list.findIndex(x => x.id === state.selected);
+  if (state.tier === "refine" && at === 0 && step < 0) {
+    setTier("core"); return;
+  }
   if (at < 0) at = 0;
   at = (at + step + list.length) % list.length;
   selectPrompt(list[at].id);
+}
+function setTier(tier, preferred=null) {
+  if (!state.session || isBusy()) return;
+  if (state.previewBlob) {
+    if (!confirm("Discard your unsaved audio preview?")) return;
+    clearPreview();
+  }
+  state.tier = tier;
+  state.category = "all";
+  byId("categoryFilter").value = "all";
+  show("categoryField", tier === "advanced");
+  const descriptions = {
+    core: "One continuous reading of about 3–4 minutes. Core is complete after a kept take of at least 2½ minutes.",
+    refine: "Eight optional focused recordings, roughly 15–25 seconds each. Record whichever ones you want.",
+    advanced: "The original 68 research prompts, all optional. Select a category to narrow the library."
+  };
+  text("tierDescription", descriptions[tier]);
+  for (const key of ["core","refine","advanced"]) {
+    const b = byId(key+"Tier");
+    b.classList.toggle("active", key===tier);
+    b.setAttribute("aria-pressed", key===tier ? "true" : "false");
+  }
+  const list = visiblePrompts();
+  const completed = promptCompleteIds();
+  const pick = list.find(p=>p.id===preferred) ||
+    list.find(p=>!completed.has(p.id)) || list[0];
+  if (pick) selectPrompt(pick.id);
+  else renderPromptList();
 }
 function renderPromptList() {
   const list = byId("promptList");
@@ -86,14 +130,16 @@ function renderPromptList() {
       (done.has(p.id) ? " completed" : "");
     const meta = document.createElement("span");
     meta.className = "item-meta";
-    meta.textContent = (done.has(p.id) ? "✓ SAVED • " : "") + p.category;
+    meta.textContent = (done.has(p.id) ? "✓ COMPLETE • " :
+      (p.tier==="core" && state.session.recordings.some(r=>r.prompt_id===p.id)
+        ? "SHORT TAKE SAVED • " : "")) + p.category;
     const summary = document.createElement("span");
-    summary.textContent = p.text;
+    summary.textContent = p.title || p.text.slice(0, 110);
     button.append(meta, summary);
     button.addEventListener("click", () => selectPrompt(p.id));
     list.append(button);
   }
-  text("promptTotal", visiblePrompts().length + " prompts");
+  text("promptTotal", visiblePrompts().length + (visiblePrompts().length===1 ? " prompt" : " prompts"));
 }
 function renderTakes() {
   const list = byId("takesList");
@@ -150,13 +196,18 @@ function renderTakes() {
 }
 function renderProgress() {
   if (!state.session) return;
-  const done = promptCompleteIds().size;
-  const total = state.session.prompts.length;
+  const stage = state.session.enrollment;
   const kept = state.session.recordings.filter(r=>r.status==="keep").length;
-  text("progressCount", done + " / " + total + " prompts");
-  text("takeCount", kept + " kept take" + (kept === 1 ? "" : "s") +
-    " • " + state.session.recordings.length + " total");
-  byId("progressFill").style.width = (100*done/total).toFixed(1)+"%";
+  text("progressCount", stage.core_complete
+    ? "✓ Core recording complete"
+    : stage.core_longest_kept_seconds > 0
+      ? "Core partial: " + seconds(stage.core_longest_kept_seconds) + " kept"
+      : "Core recording needed");
+  text("takeCount", stage.refinements_kept + " / " + stage.refinements_total +
+    " optional refinements • " + kept + " kept take" + (kept===1?"":"s"));
+  byId("progressFill").style.width =
+    ((stage.core_complete?50:Math.min(stage.core_longest_kept_seconds/stage.core_minimum_seconds,1)*50)
+     + stage.refinements_kept/stage.refinements_total*50).toFixed(1)+"%";
 }
 function renderSession() {
   if (!state.session) return;
@@ -166,14 +217,14 @@ function renderSession() {
   text("sessionCreated", "Created " + new Date(sess.created_utc).toLocaleString() + " • locally stored");
   byId("exportZip").href = "/api/session/"+sess.id+"/export";
   const select = byId("categoryFilter");
-  const categories = Array.from(new Set(sess.prompts.map(p=>p.category)));
-  select.replaceChildren(new Option("All prompts", "all"),
+  const categories = Array.from(new Set(sess.prompts
+    .filter(p=>p.tier==="advanced").map(p=>p.category)));
+  select.replaceChildren(new Option("All advanced prompts", "all"),
     ...categories.map(c=>new Option(c,c)));
   state.category = "all";
   select.value = "all";
-  const first = sess.prompts.find(p => !sess.recordings.some(r =>
-    r.prompt_id===p.id && r.status==="keep")) || sess.prompts[0];
-  selectPrompt(first.id);
+  state.tier = "core";
+  setTier(sess.enrollment.core_complete ? "refine" : "core");
   renderProgress();
   sessionStorage.setItem("phonelink-session-id", sess.id);
 }
@@ -259,15 +310,21 @@ async function beginRecording() {
     const source = context.createMediaStreamSource(stream);
     const node = new AudioWorkletNode(context, "phonelink-recorder");
     const recording = {stream, context, source, node, chunks:[], total:0,
-                       rate:context.sampleRate, stopping:false};
+                       rate:context.sampleRate, stopping:false,
+                       limit:state.tier === "core" ? 300 : 90};
     state.capture = recording;
     node.port.onmessage = (event) => {
-      if (!state.capture || state.capture !== recording || event.data.type!=="audio") return;
+      if (!state.capture || state.capture !== recording) return;
+      if (event.data.type === "stopped") {
+        if (recording.resolveStop) recording.resolveStop();
+        return;
+      }
+      if (event.data.type !== "audio") return;
       const chunk = event.data.samples;
       recording.chunks.push(chunk);
       recording.total += chunk.length;
       drawLevel(chunk,recording.rate,recording.total);
-      if (recording.total / recording.rate >= 30 && !recording.stopping) {
+      if (recording.total / recording.rate >= recording.limit && !recording.stopping) {
         recording.stopping = true;
         stopRecording();
       }
@@ -276,7 +333,8 @@ async function beginRecording() {
     node.connect(context.destination); // worklet always writes silence: no feedback
     await context.resume();
     show("recordButton",false);show("stopButton",true);
-    setStatus("Recording… Speak naturally. Stop when finished (30-second maximum).");
+    setStatus("Recording… Speak naturally. Stop when finished ("+
+      recording.limit+"-second maximum).");
     byId("stopButton").classList.add("recording-active");
   } catch(e) {
     if (stream) stream.getTracks().forEach(t=>t.stop());
@@ -304,8 +362,14 @@ function encodeWav(chunks, count, rate) {
 }
 async function stopRecording() {
   const c = state.capture;
-  if (!c) return;
-  c.node.port.postMessage({action:"stop"});
+  if (!c || c.stoppingUi) return;
+  c.stoppingUi = true;
+  // Flush the final partial chunk before WAV encoding.
+  await new Promise(resolve => {
+    c.resolveStop = resolve;
+    c.node.port.postMessage({action:"stop"});
+    setTimeout(resolve, 500); // hardware disconnect failsafe
+  });
   c.stream.getTracks().forEach(t=>t.stop());
   try { c.source.disconnect();c.node.disconnect();await c.context.close(); }
   catch(e) { console.warn("AudioContext closed with warning",e); }
@@ -336,7 +400,9 @@ async function saveTake() {
     clearPreview();
     byId("takeNotes").value="";
     renderTakes();renderPromptList();renderProgress();
-    setStatus("Saved lossless recording, with 16 kHz and 8 kHz training copies.", "success");
+    if (prompt === "core-enrollment-01" && !state.session.enrollment.core_complete)
+      setStatus("Saved as a partial core take. Record at least 2½ minutes in one kept take to complete the core.", "success");
+    else setStatus("Saved lossless recording, with 16 kHz and 8 kHz training copies.", "success");
   } catch(e) { error(e); }
   finally { state.processing=false;byId("saveTake").disabled=false; }
 }
@@ -381,6 +447,9 @@ byId("categoryFilter").addEventListener("change",(e)=>{
   if(list.length) selectPrompt(list[0].id);
   else renderPromptList();
 });
+for (const tier of ["core", "refine", "advanced"]) {
+  byId(tier+"Tier").addEventListener("click",()=>setTier(tier));
+}
 byId("nextPrompt").addEventListener("click",()=>movePrompt(1));
 byId("previousPrompt").addEventListener("click",()=>movePrompt(-1));
 byId("changeSession").addEventListener("click",changeSession);

@@ -191,6 +191,35 @@ def test_http_recording_zip_and_review(http_workbench):
     assert call(f"/api/recordings/{rid}/audio")[0] == 404
 
 
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="ffmpeg needed")
+def test_http_accepts_three_minute_core_take(http_workbench):
+    server, call = http_workbench
+    _, sess = call("/api/sessions", {"callsign": "AG7SU", "consent": True})
+    sid = sess["id"]
+    # ~2.6MB WAV through the real HTTP POST path, not only a direct store call.
+    with io.BytesIO() as output:
+        with wave.open(output, "wb") as wav:
+            wav.setnchannels(1)
+            wav.setsampwidth(2)
+            wav.setframerate(8000)
+            wav.writeframes(b"\x00\x00" * (8000*165))
+        audio = output.getvalue()
+    code, rec = call(f"/api/session/{sid}/recordings?prompt_id=core-enrollment-01",
+                     audio, "POST")
+    assert code == 201, rec
+    assert rec["duration_seconds"] == 165
+    code, progress = call(f"/api/session/{sid}")
+    assert code == 200
+    assert progress["enrollment"]["core_complete"] is True
+    assert progress["enrollment"]["refinements_kept"] == 0
+    code, archive = call(f"/api/session/{sid}/export")
+    assert code == 200
+    with zipfile.ZipFile(io.BytesIO(archive)) as exported:
+        manifest = json.loads(exported.read("manifest.json"))
+        assert manifest["enrollment"]["core_complete"] is True
+        assert len([x for x in exported.namelist() if x.endswith(".wav")]) == 3
+
+
 def test_bad_audio_http(http_workbench):
     _, call = http_workbench
     _, sess = call("/api/sessions", {"callsign":"N0CALL","consent":True})

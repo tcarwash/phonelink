@@ -36,11 +36,50 @@ import zipfile
 
 CALLSIGN = re.compile(r"^[A-Z0-9]{1,4}[0-9][A-Z0-9]{1,6}(?:/[A-Z0-9]{1,6})?$")
 ID = re.compile(r"^[0-9a-f]{32}$")
-MAX_AUDIO = 20 * 1024 * 1024
+# Five-minute core takes at up to 96 kHz mono PCM (57.6 MB) fit this cap.
+MAX_AUDIO = 64 * 1024 * 1024
 MAX_JSON = 8192
-MAX_DURATION = 35.0
-PROMPTS = json.loads(files("phonelink").joinpath("data/workbench_prompts.json").read_text(encoding="utf-8"))
+MAX_DURATION = 305.0
+MAX_SHORT_DURATION = 90.0
+CORE_MIN_SECONDS = 150.0
+ENROLLMENT = json.loads(files("phonelink").joinpath(
+    "data/workbench_enrollment_prompts.json").read_text(encoding="utf-8"))
+ADVANCED = json.loads(files("phonelink").joinpath(
+    "data/workbench_prompts.json").read_text(encoding="utf-8"))
+# Do not change existing prompt IDs: old sessions and archives must remain readable.
+PROMPTS = ENROLLMENT + [{**p, "tier": "advanced", "title": p["category"],
+                         "target_seconds": 25} for p in ADVANCED]
 PROMPT_MAP = {x["id"]: x for x in PROMPTS}
+CORE_ID = "core-enrollment-01"
+
+
+def enrollment_status(recordings: list[dict]) -> dict:
+    """Qualified core is one *kept* uninterrupted >=150s core take.
+
+    Short attempts remain exportable/reviewable, but aren't called complete.
+    Refinement and legacy advanced prompt counts never gate ZIP export.
+    """
+    core_kept = [r for r in recordings if r["prompt_id"] == CORE_ID and
+                 r["status"] == "keep"]
+    core_best = max((r["duration_seconds"] for r in core_kept), default=0)
+    qualified = core_best >= CORE_MIN_SECONDS
+    refine_kept = {r["prompt_id"] for r in recordings if
+                   r["status"] == "keep" and r["prompt_id"] in PROMPT_MAP and
+                   PROMPT_MAP[r["prompt_id"]]["tier"] == "refine"}
+    advanced_kept = {r["prompt_id"] for r in recordings if
+                     r["status"] == "keep" and r["prompt_id"] in PROMPT_MAP and
+                     PROMPT_MAP[r["prompt_id"]]["tier"] == "advanced"}
+    return {
+        "core_complete": qualified,
+        "core_longest_kept_seconds": round(core_best, 2),
+        "core_minimum_seconds": CORE_MIN_SECONDS,
+        "core_target_seconds": 210,
+        "refinements_kept": len(refine_kept),
+        "refinements_total": len(ENROLLMENT) - 1,
+        "advanced_kept": len(advanced_kept),
+        "advanced_total": len(ADVANCED),
+        "export_allowed": True,
+    }
 
 
 class WorkbenchError(ValueError):
@@ -77,21 +116,30 @@ def inspect_pcm_wav(data: bytes) -> dict:
                 raise WorkbenchError("Recording must be uncompressed, mono, 16-bit PCM WAV")
             rate, frames = wav.getframerate(), wav.getnframes()
             duration = frames / max(rate, 1)
-            if not (8000 <= rate <= 192000 and .3 <= duration <= MAX_DURATION):
-                raise WorkbenchError("Recording must be 0.3–35 seconds at 8–192 kHz")
-            raw = wav.readframes(frames)
+            if not (8000 <= rate <= 96000 and .3 <= duration <= MAX_DURATION):
+                raise WorkbenchError("Recording must be 0.3–305 seconds at 8–96 kHz")
+            count, clipped_count, max_abs, sum_sq = 0, 0, 0, 0.0
+            # Analyze incrementally so a 4-minute take doesn't require
+            # another 50+ MiB allocation for raw PCM and a separate array.
+            while True:
+                raw = wav.readframes(32768)
+                if not raw:
+                    break
+                samples = array("h")
+                samples.frombytes(raw)
+                if sys.byteorder == "big":
+                    samples.byteswap()
+                count += len(samples)
+                max_abs = max(max_abs, max(abs(x) for x in samples))
+                clipped_count += sum(abs(x) >= 32700 for x in samples)
+                sum_sq += sum(float(x)*x for x in samples)
     except (wave.Error, EOFError) as exc:
         raise WorkbenchError("Invalid WAV audio") from exc
-    samples = array("h")
-    samples.frombytes(raw)
-    if sys.byteorder == "big":
-        samples.byteswap()
-    if len(samples) != frames:
+    if count != frames:
         raise WorkbenchError("WAV frame count does not match data")
-    # Bounded to 35s; source audio is never modified/normalized.
-    peak = max(abs(x) for x in samples) / 32768
-    clipped = sum(abs(x) >= 32700 for x in samples) / len(samples)
-    rms = math.sqrt(sum(float(x) * x for x in samples) / len(samples)) / 32768
+    peak = max_abs / 32768
+    clipped = clipped_count / count
+    rms = math.sqrt(sum_sq / count) / 32768
     return {
         "sample_rate": rate,
         "duration_seconds": round(duration, 3),
@@ -108,7 +156,7 @@ def convert_audio(source: Path, dest: Path, rate: int) -> None:
             "ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
             "-i", str(source), "-ac", "1", "-ar", str(rate),
             "-c:a", "pcm_s16le", str(dest),
-        ], check=True, capture_output=True, timeout=20)
+        ], check=True, capture_output=True, timeout=90)
     except (FileNotFoundError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
         raise WorkbenchError("FFmpeg conversion failed; install ffmpeg and retry", 500) from exc
 
@@ -179,6 +227,7 @@ class WorkbenchStore:
         session = dict(row)
         session["consent"] = bool(session["consent"])
         session["recordings"] = [dict(r) for r in recs]
+        session["enrollment"] = enrollment_status(session["recordings"])
         session["prompts"] = [
             {**p, "text": prompt_text(p, session["callsign"])} for p in PROMPTS
         ]
@@ -205,6 +254,10 @@ class WorkbenchStore:
         if not (.3 <= len(wav_data) <= MAX_AUDIO):
             raise WorkbenchError("Recording too large or empty")
         stats = inspect_pcm_wav(wav_data)
+        max_prompt_seconds = (MAX_DURATION if PROMPT_MAP[prompt_id]["tier"] == "core"
+                              else MAX_SHORT_DURATION)
+        if stats["duration_seconds"] > max_prompt_seconds:
+            raise WorkbenchError(f"Recording exceeds {max_prompt_seconds:g}s limit for this prompt")
         rid = uuid4().hex
         record_dir = self.base / sid / rid
         record_dir.mkdir(mode=0o700)
@@ -277,6 +330,9 @@ class WorkbenchStore:
                 "schema": 1, "exported_utc": utc_now(),
                 "session": {k: v for k, v in session.items() if k not in ("recordings", "prompts")},
                 "recordings": session["recordings"],
+                "enrollment": session["enrollment"],
+                "prompt_catalog": [{"id": p["id"], "tier": p["tier"],
+                                    "kind": p["kind"]} for p in PROMPTS],
                 "codec_identity_note": "Callsign is metadata only; not encoded in acoustic units",
             }, indent=2) + "\n")
             for rec in session["recordings"]:

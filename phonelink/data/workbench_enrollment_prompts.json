@@ -1,0 +1,84 @@
+[
+  {
+    "id": "core-enrollment-01",
+    "category": "Core enrollment",
+    "tier": "core",
+    "kind": "read",
+    "title": "Your voice in one recording",
+    "target_seconds": 210,
+    "min_qualified_seconds": 150,
+    "text": "Hello, this is {CALLSIGN}. I'm recording a sample of my ordinary speaking voice for an experimental digital radio project. I'm going to talk the way I usually do on the air. I don't need to sound like an announcer, and I don't need to get every word perfectly right. If I stumble, pause, or say um, that's fine. That's what my voice actually sounds like.\n\nIt's a quiet afternoon, at least for the moment. A little rain is moving across the neighborhood, and the trees are swaying in the breeze. Some days I would rather sit inside with a cup of coffee and listen to the radio. Other days, I want to go outside, check an antenna connection, and find out whether the signal sounds any better. The answer is not always obvious. Well, let's see. Maybe it depends on the band, the weather, or just a little bit of luck.\n\nSuppose a distant station calls, CQ CQ, this is {CALLSIGN}, calling CQ and standing by. I answer once, then wait. Was that my callsign they sent back? Hmm. I think so, but the last letter disappeared into the noise. I might say, could you repeat that please? The signal was five by seven a minute ago, and now it's closer to three by three. There is some fading, and I can hear a bit of static behind your voice. Still, we're making the contact, and that's the interesting part.\n\nFor a moment, let's say a few numbers and sounds clearly, but not unnaturally. Zero, one, two, three, four, five, six, seven, eight, nine. Fourteen point two seven five megahertz. Seven point zero seven four. The time is twenty three minutes past nine. Alpha, Bravo, Charlie, Delta, Echo, Foxtrot, Golf. Sierra, Tango, Uniform, Victor, Whiskey, X-ray, Yankee, Zulu. Now listen to these little differences: beat and bit, bet and bat, full and fool, light and right, ship and chip. Some are easy to hear; others are harder over a noisy channel.\n\nHere's a question: are we really going to make understandable speech out of so little data? I hope so! That would be amazing. But I don't know yet. If the first attempt sounds terrible, well, we'll fix what we can and try again. Uh, there's probably going to be more than one experiment. In the meantime, I can talk slowly, quickly, softly, or with a little excitement. I can pause to think, clear my throat, or laugh at a mistake. What matters is that the receiving station can hear a real conversation, not just a string of perfectly pronounced words.\n\nAll right, that's enough for the main sample. Thanks for listening. This is {CALLSIGN}, seventy three, and good DX."
+  },
+  {
+    "id": "refine-01",
+    "category": "Voice refinements",
+    "tier": "refine",
+    "kind": "read",
+    "title": "Numbers and frequencies",
+    "target_seconds": 20,
+    "text": "Let's double-check the numbers. I heard fourteen point two seven five megahertz, not fourteen point two five seven. The battery is at forty-eight point six volts. My report is five by nine, not five by five. The contact started at nineteen thirty UTC."
+  },
+  {
+    "id": "refine-02",
+    "category": "Voice refinements",
+    "tier": "refine",
+    "kind": "read",
+    "title": "Callsigns and phonetics",
+    "target_seconds": 20,
+    "text": "This is {CALLSIGN}, calling a station on forty meters. Alpha Golf Seven Sierra Uniform. Whiskey One Alpha Whiskey. Kilo Seven Alpha Bravo Charlie. Did you say Baker or Bravo? Sorry, I missed the suffix. Please repeat the whole callsign once more."
+  },
+  {
+    "id": "refine-03",
+    "category": "Voice refinements",
+    "tier": "refine",
+    "kind": "read",
+    "title": "Vowels and accent",
+    "target_seconds": 20,
+    "text": "I walked past the harbor early this morning and heard a bird singing near the water. Beat, bit, bet, bat, bought, boot. Feel, fill, fell, fall, full, fool. Read those as you normally would, using your own accent and comfortable pace."
+  },
+  {
+    "id": "refine-04",
+    "category": "Voice refinements",
+    "tier": "refine",
+    "kind": "read",
+    "title": "Consonants and sibilants",
+    "target_seconds": 20,
+    "text": "Peter picked a peck of pickled peppers, and she sells seashells beside the seashore. The thin thief thought about three things. I heard ship, chip, zip, sip, and tip. A weak radio signal can make the differences surprisingly hard to hear."
+  },
+  {
+    "id": "refine-05",
+    "category": "Voice refinements",
+    "tier": "refine",
+    "kind": "read",
+    "title": "Hesitations and pauses",
+    "target_seconds": 20,
+    "text": "Uh, let me think about that for a second. Hmm. Well, maybe I should check the antenna first. Ahh, right, that's what I was missing. I was going to say something else, but, um, I lost my train of thought. Okay, let's try again."
+  },
+  {
+    "id": "refine-06",
+    "category": "Voice refinements",
+    "tier": "refine",
+    "kind": "read",
+    "title": "Questions and emotion",
+    "target_seconds": 20,
+    "text": "You're coming back tomorrow? You're coming back tomorrow! Really? That's fantastic news. Oh no, that's a little frustrating. Wait, I said fifteen, not fifty. I really, really hope we can make the contact tonight. Well, at least we learned something useful."
+  },
+  {
+    "id": "refine-07",
+    "category": "Voice refinements",
+    "tier": "refine",
+    "kind": "read",
+    "title": "Relaxed radio conversation",
+    "target_seconds": 20,
+    "text": "The band was pretty quiet when I turned on the radio. I made a cup of tea, checked the waterfall, and thought I heard a weak station calling. At first I wasn't sure, but after a few minutes the signal came up enough for a short contact."
+  },
+  {
+    "id": "refine-08",
+    "category": "Voice refinements",
+    "tier": "refine",
+    "kind": "spontaneous",
+    "title": "Free speech and natural rhythm",
+    "target_seconds": 20,
+    "text": "Speak for about twenty seconds in your own words about an interesting radio contact, a piece of equipment you enjoy, or something you did today. Don't read this instruction aloud. Your natural rhythm, pauses, accent, and ordinary filler sounds are exactly what we want."
+  }
+]

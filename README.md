@@ -125,18 +125,26 @@ cd /storage5/dev/phonelink
 # Open http://127.0.0.1:5087 on this workstation
 ~~~
 
-It gives 68 categorized reading and natural-speech prompts, records lossless
-mono PCM WAV from the browser, previews each take, saves 16k/8k training copies,
-and supports keep/reject, retakes, deletion, session resume and ZIP export with
-labels and quality metrics. Explicit speaker consent is required.
+It starts with one **3–4 minute required core reading** (~450 words; one kept
+take of at least 150 seconds marks collection complete), followed by **eight
+optional short refinements** for phonetics, callsigns, numbers, accents,
+intonation and natural hesitations. The original **68 prompts** remain under
+**Advanced** for targeted research, including existing session recordings.
+
+It captures lossless mono PCM WAV in the browser (five-minute core limit),
+previews each take, saves 16k/8k training copies, and supports keep/reject,
+retakes, deletion, session resume and ZIP export with labels, quality metrics
+and collection progress. **Partial exports are always allowed** and explicit
+speaker consent is required.
 
 Raw recordings are private and stay under ./datasets/ (gitignored); they are
 **not** uploaded to GitHub, Data2G, any model API, or other outside service.
 The server binds only to localhost. To access from another computer, use an
 SSH port-forward to localhost:5087 rather than exposing a microphone database.
 
-See [workbench guide](docs/training-workbench.md). No voice model is trained
-automatically by the workbench yet.
+See [workbench guide](docs/training-workbench.md). Collection completion is
+not proof that a voice model is trained or sounds natural; **no voice model is
+trained automatically** by the workbench.
 
 ## Intended Data2G application architecture
 
