@@ -9,6 +9,7 @@ from . import __version__, codebook, wire
 from .channel import impair
 from .espeak import Espeak
 from .ham import expand_callsigns
+from .voice_profiles import VoiceProfile
 
 
 def transcript(args) -> str:
@@ -60,14 +61,16 @@ def cmd_decode(args):
     if not scanned.frames:
         raise ValueError("no valid frames")
     decoded = wire.recover(scanned.frames)
+    preset = VoiceProfile.load(args.voice_pack).preset if args.voice_pack else args.voice
     if args.output:
-        Espeak(voice=args.voice).render_wav(decoded.phonemes, args.output)
+        Espeak(voice=preset).render_wav(decoded.phonemes, args.output)
     print(json.dumps({
         "phonemes": decoded.phonemes, "complete": decoded.complete,
         "good_frames": decoded.good_frames, "missing_frames": decoded.missing_frames,
         "duplicates": decoded.duplicate_frames, "crc_rejects": scanned.crc_rejects,
         "truncated_frames": scanned.truncated, "version_rejects": scanned.version_rejects,
-        "output_wav": args.output
+        "output_wav": args.output, "playback_preset": preset,
+        "voice_pack": args.voice_pack,
     }, indent=2))
 
 
@@ -157,6 +160,7 @@ def parser():
     d.add_argument("-i", "--input", required=True)
     d.add_argument("-o", "--output")
     d.add_argument("--voice", default="en-us")
+    d.add_argument("--voice-pack", help="local opt-in PC playback profile JSON")
     d.set_defaults(func=cmd_decode)
 
     c = sub.add_parser("channel", help="apply frame erasures and bit errors")

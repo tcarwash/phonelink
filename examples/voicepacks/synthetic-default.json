@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "profile_id": "synthetic.en-us.default",
+  "label": "Built-in synthetic American English",
+  "engine": "espeak-ng",
+  "preset": "en-us",
+  "language": "en-US",
+  "speaker_callsign": null,
+  "permission": "synthetic-demo"
+}

@@ -125,5 +125,46 @@ Flux or Sotto. See `docs/k6-architecture.md`.
 - Track exact transcript, recording hashes, noise/channel model, BER/PER,
   CPU cycles, memory, and pronunciation errors in experiment reports.
 
+## Acoustic-unit speech and PC voice profiles
+
+The primary research path is now audio -> quantized acoustic features -> link ->
+synthesized speech, with small-CTC phoneme recognition as an independent second
+track. Neither currently offers human speech recognition on the K6.
+
+The initial 20 ms LPC acoustic encoder is implemented and has an actual
+audio-in/PCM-out roundtrip: 3 bytes per frame = **1,200 source bps**. An
+experimental 18-bit packed format makes this **900 bps** (20 ms units) or
+**450 bps** (40 ms units), with some likely intelligibility loss. Results are
+from a synthetic voice and unvalidated for naturalness, accents, fillers or
+live radio.
+
+```sh
+PYTHONPATH=. python3 scripts/acoustic_demo.py train \
+  demo/cq-reference.wav --out demo/acoustic-codebook.npz --size 32
+PYTHONPATH=. python3 scripts/acoustic_demo.py encode-packed \
+  demo/cq-reference.wav demo/acoustic-codebook.npz demo/cq-450bps.pav2 --hop 2
+PYTHONPATH=. python3 scripts/acoustic_demo.py decode-packed \
+  demo/cq-450bps.pav2 demo/acoustic-codebook.npz demo/cq-450bps.wav
+
+PYTHONPATH=.:/storage5/dev/rfsim python3 scripts/acoustic_rfsim.py \
+  demo/cq-450bps.pav2 --profile awgn mpp nvis-d \
+  --baud 31.25 62.5 --snr 12 --seeds 1 2
+```
+
+`--voice-pack` on `phonelink decode` now selects a **local synthetic
+eSpeak preset** from a manifest on PC, demonstrating interchangeable playback
+identities without downloading or cloning anyone's voice:
+
+```sh
+PYTHONPATH=. python3 -m phonelink.cli decode -i demo/cq.pl \
+  -o demo/cq-synthetic-f3.wav \
+  --voice-pack examples/voicepacks/synthetic-feminine.json
+```
+
+See [acoustic/phoneme research](docs/codec-research.md) and
+[opt-in speaker profile design](docs/speaker-profiles.md). Real speaker
+voice packs, consent/provenance verification, model signatures, profile
+downloads and speaker-disentangled acoustic synthesis are not yet built.
+
 MIT licensed original project code. eSpeak-NG, RFSim and Unicorn retain their
 own upstream licenses; this repository does not vendor their source.

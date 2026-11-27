@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "profile_id": "synthetic.en-us.feminine",
+  "label": "Built-in synthetic feminine voice",
+  "engine": "espeak-ng",
+  "preset": "en+f3",
+  "language": "en-US",
+  "speaker_callsign": null,
+  "permission": "synthetic-demo"
+}

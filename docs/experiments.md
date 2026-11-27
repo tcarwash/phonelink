@@ -21,6 +21,27 @@ performance in a particular geographic radio path. At 31.25 baud, a 27-byte
 packet needs at least ~6.9 s without FEC, so the 2.89-second reference phrase
 is **not realtime**. FEC rate increases airtime further.
 
+## Acoustic token IQ smoke test (2026-11-26)
+
+The same primitive DBPSK waveform path was exercised with the first **64
+actual bytes of the 450 bps packed acoustic stream**. Using 16-byte chunks,
+12 deterministic trials (AWGN, `mpp`, `nvis-d` × 31.25/62.5 baud × 2
+seeds) were run at an RFSim nominal 12 dB SNR.
+
+- AWGN: 16 of 16 chunks recovered without a bit error.
+- Moderate HF multipath: 8 of 16 chunks recovered exactly.
+- NVIS: 7 of 16 chunks recovered exactly.
+- Transmitting just the selected 64 acoustic bytes needs 8.256 s at 62.5
+  baud or 16.512 s at 31.25 baud under perfect clock/packet assumptions.
+- The entire 165-byte 450 bps acoustic payload would require at least
+  21.1 s at 62.5 baud, **before any modem framing and FEC**, versus a 2.9 s
+  speech sample. This is not real-time voice at that symbol rate.
+
+Full machine-readable raw results: `demo/acoustic-rfsim.json` (ignored from
+Git; rerun the command in README to reproduce). The experiment has no actual
+modem synchronization, carrier recovery, CRC or FEC for acoustic chunks.
+No comparison to real HF reception is implied.
+
 ## Priorities
 
 1. Add differential carrier and sample-clock tracking, pulse shaping, preamble
