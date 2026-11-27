@@ -4,6 +4,7 @@ __pycache__/
 .venv/
 .voice-venv/
 .f5-venv/
+.f5-venv
 *.egg-info/
 build/
 dist/

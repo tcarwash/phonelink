@@ -44,6 +44,13 @@ writing the readiness marker. An import alone, or the presence of
 /dev/kfd, is **not** counted as GPU verified.
 
 Setup state stays in isolated .f5-venv and private datasets/tts/setup.log.
+On this workstation, .f5-venv is a **gitignored symlink** to
+~/.local/share/phonelink/f5-venv: keeping it on the same filesystem as the
+uv package cache permits hardlinks instead of copying tens of GiB between
+/home and /storage5. The Phonelink venv remains private and separate from
+all existing GPU/ML project environments. If relocated, preserve the .f5-venv
+link, then rerun setup and verification.
+
 The application status reads verified metadata instead of reporting
 gpu_verified=false unconditionally. A setup error surfaces a short
 diagnostic, with full details in the private log.
