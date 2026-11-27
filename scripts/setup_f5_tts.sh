@@ -16,10 +16,28 @@ if ! command -v uv >/dev/null; then
   exit 2
 fi
 uv venv --python 3.11 "$PYENV"
-# On RX 6700 ROCm, use your preconfigured compatible ROCm Torch wheel/runtime
-# before installing the remaining F5 dependencies. Without a suitable driver,
-# this creates a CPU/CUDA default environment (not verified for ROCm).
-uv pip install --python "$PYENV/bin/python" -e "$F5_CHECKOUT"
-"$PYENV/bin/python" -c 'from f5_tts.api import F5TTS; import torch; print("F5 ready:",torch.__version__,"accelerator:",torch.cuda.is_available())'
+# uv defaults to NVIDIA/CUDA wheels on Linux even when the only GPU is AMD.
+# Never download gigabytes of useless CUDA libraries automatically on ROCm.
+TORCH_BACKEND="${PHONELINK_TORCH_BACKEND:-}"
+if [ -e /dev/kfd ] && [ -z "$TORCH_BACKEND" ]; then
+  echo "AMD ROCm device detected; PyPI's default CUDA Torch cannot use it." >&2
+  echo "Inspect the working ROCm Torch runtime first, then retry with" >&2
+  echo "PHONELINK_TORCH_BACKEND=rocm6.3 bash scripts/setup_f5_tts.sh" >&2
+  echo "Only if that wheel supports your device/driver. The desktop has" >&2
+  echo "a separately working ROCm 7.2 Torch environment; compatibility" >&2
+  echo "of the available F5 wheel/runtime is not yet established." >&2
+  exit 2
+fi
+if [ -n "$TORCH_BACKEND" ]; then
+  uv pip install --python "$PYENV/bin/python" --torch-backend "$TORCH_BACKEND" -e "$F5_CHECKOUT"
+else
+  uv pip install --python "$PYENV/bin/python" -e "$F5_CHECKOUT"
+fi
+# Do not call the environment train-ready if it cannot see an accelerator.
+if [ "${PHONELINK_ALLOW_CPU_TTS:-0}" = "1" ]; then
+  "$PYENV/bin/python" -c 'from f5_tts.api import F5TTS; import torch; print("F5 runtime:",torch.__version__,"GPU:",torch.cuda.is_available())'
+else
+  "$PYENV/bin/python" -c 'from f5_tts.api import F5TTS; import torch; print("F5 runtime:",torch.__version__,"GPU:",torch.cuda.is_available()); assert torch.cuda.is_available(), "No GPU visible to F5; CPU fine-tuning is not enabled by default"'
+fi
 touch "$PYENV/.phonelink-ready"
 echo "F5-TTS runtime ready. Pretrained *model weights* are CC BY-NC."

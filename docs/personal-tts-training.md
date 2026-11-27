@@ -92,11 +92,22 @@ or speaker model checkpoint. Private assets live in:
 ### Hardware caveat
 
 The development desktop has an **AMD RX 6700 XT** with a working
-ROCm PyTorch environment in a different virtualenv. This F5 runtime
-is deliberately isolated. Merely installing it does not prove that
-the F5 training code is running on that GPU. The CPU fallback may be
-impractically slow; the first one-epoch smoke test must establish
-actual accelerator support, resource use and checkpoint generation.
+ROCm 7.2 PyTorch environment in a different virtualenv. This F5 runtime
+is deliberately isolated. The initial default installer attempted
+large NVIDIA/CUDA wheels, which **do not match this AMD workstation**;
+that default download was stopped before installation. The setup script
+now refuses to select CUDA automatically on AMD. The user can explicitly
+try `PHONELINK_TORCH_BACKEND=rocm6.3 bash scripts/setup_f5_tts.sh`,
+but **ROCm 6.3 wheels have not been verified** with this existing
+ROCm 7.2 device/runtime; the correct path may be reusing or aligning
+the working ROCm PyTorch runtime. No F5 pretrained checkpoint has yet
+been fine-tuned on this workstation.
+
+The installer requires a visible accelerator before it marks the
+runtime ready. CPU-only setup requires explicit
+`PHONELINK_ALLOW_CPU_TTS=1`; CPU fine-tuning is potentially
+impractically slow. The first one-epoch smoke test must establish
+actual hardware support, resource use and checkpoint generation.
 Do not claim a trained personal voice before that occurs.
 
 ### Quality limitations
