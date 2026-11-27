@@ -21,6 +21,14 @@ as the Quansheng K6, but there is no claim of that yet.
   **486 Sotto acoustic bytes**, but this is **not yet live microphone coding**;
   callsign audio regression is known. See
   [symbolic → Sotto prototype](docs/symbolic-sotto-prototype.md).
+- ✅ **Opt-in v3 radio-word codec:** explicit 37-unit NATO/digit/stroke
+  tokens allow a received callsign to use Sotto-TTS's specialized word
+  synthesis without sending any text. A controlled callsign phrase fell
+  from 250 to **174 wire bytes** versus phonemes-only v2, and a local
+  ASR check recovered the intended NATO sequence more reliably. The
+  recordings-to-packets test still uses Whisper transcription first,
+  **not a direct speech-to-phonemes encoder**. See
+  [v3 and microphone experiment report](docs/radio-word-v3.md).
 - ✅ Deterministic frame loss/BER and burst erasure simulator.
 - ✅ Actual primitive DBPSK IQ waveform → **RFSim** fading/noise → differential
   demodulator → bit, CRC and packet error measurements, with optional Hamming
@@ -124,6 +132,32 @@ These results use known text to obtain ideal phonetic units; real-time
 microphone-to-phoneme extraction and on-radio synthesis are unproven. The
 Sotto direct-text path currently handles NATO callsigns better than the
 symbolic decoder, because of special whole-word speech units.
+
+## Explicit radio words (v3) and microphone baseline
+
+The experimental **v3** wire format preserves v1/v2 unchanged and adds
+explicit three-byte NATO/digit/stroke tokens. The receiver can use Sotto's
+recorded whole-word speech units only when the sender requests them; it never
+guesses callsigns from ordinary phonemes.
+
+```sh
+.venv/bin/python scripts/radio_word_demo.py roundtrip \
+    --text 'CQ CQ. This is AG7SU. Your signal is five nine.' \
+    --out demo/radio-word
+
+.venv/bin/python scripts/radio_word_demo.py decode \
+    -i demo/radio-word/message.pl3 \
+    -o demo/radio-word/received.wav
+```
+
+To evaluate **real microphone audio** through the *multi-stage baseline*
+(WAV → local Whisper ASR → phoneme events → RF-style packets → Sotto-TTS),
+use `scripts/mic_symbolic_baseline.py -i /path/to/private.wav`. If the local
+ASR inserted hyphens in an already-known callsign, `--known-callsign AG7SU`
+allows exact punctuation normalization only. These commands do **not**
+implement direct speech-to-phoneme recognition.
+
+See [v3 radio-word and microphone results](docs/radio-word-v3.md).
 
 ## Test against HF channels with RFSim
 

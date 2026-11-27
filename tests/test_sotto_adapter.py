@@ -45,6 +45,50 @@ def test_oracle_binary_receiver_independent_of_text(tmp_path):
             assert src.getnframes() > 16000
 
 
+
+
+
+def test_v3_nato_radio_words_and_receiver(tmp_path):
+    from phonelink import symbolic_v3 as v3
+
+    text = "CQ CQ. This is AG7SU. Your signal is five nine."
+    events = sotto_adapter.ideal_events_v3(text, SOTTO)
+    words = [e.word for e in events if isinstance(e, v3.WordEvent)]
+    assert words == ["alfa", "golf", "seven", "sierra", "uniform"]
+    assert len(events) < len(sotto_adapter.ideal_events(text, SOTTO))
+    raw = b"".join(v3.packetize(events))
+    path = tmp_path / "message.pl3"
+    path.write_bytes(raw)
+    assert text.encode("ascii") not in raw
+
+    returned = v3.recover(v3.scan_stream(raw).frames)
+    assert returned.complete and returned.events == events
+    result = sotto_adapter.decode_packet_file_v3(path, SOTTO, tmp_path/"v3.wav")
+    assert result["radio_word_units"] == 5
+    assert result["complete"]
+    with wave.open(str(tmp_path / "v3.wav")) as src:
+        assert src.getnframes() > 20000
+
+
+def test_ordinary_word_not_promoted_to_callsign_unit():
+    from phonelink import symbolic_v3 as v3
+    events = sotto_adapter.ideal_events_v3("Golf is fun.", SOTTO)
+    assert not any(isinstance(e, v3.WordEvent) for e in events)
+
+
+def test_v3_word_only_and_wrong_version(tmp_path):
+    from phonelink import symbolic_v3 as v3
+    events = (v3.WordEvent("alfa"), v3.WordEvent("seven"))
+    path = tmp_path / "words.pl3"
+    path.write_bytes(b"".join(v3.packetize(events)))
+    result = sotto_adapter.decode_packet_file_v3(path, SOTTO, tmp_path / "words.wav")
+    assert result["radio_word_units"] == 2
+    assert result["output_seconds"] > 0.1
+    path.write_bytes(b"".join(symbolic.packetize((symbolic.Event("L", 12),))))
+    with pytest.raises(ValueError):
+        sotto_adapter.decode_packet_file_v3(path, SOTTO, tmp_path / "words.wav")
+
+
 def test_receiver_rejects_v1_and_bad_crc(tmp_path):
     from phonelink import wire
     bad = tmp_path / "wrong.pl2"

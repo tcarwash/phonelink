@@ -58,6 +58,46 @@ def ideal_events(text: str, sotto_root: str | Path, *, table: str = "diphone"
     return tuple(out)
 
 
+def ideal_events_v3(text: str, sotto_root: str | Path, *, table: str = "diphone"):
+    """Controlled text-oracle encoder with explicit NATO words for spelled callsigns.
+
+    Only units marked 'spell' by the *sender-side* Sotto frontend are converted
+    to radio word IDs. Ordinary occurrences of words like 'golf' stay phonemes.
+    This prevents the receiver from guessing a callsign or altering content.
+    """
+    from . import symbolic_v3 as v3
+    import numpy as np
+
+    synth = load_sotto(sotto_root)
+    root = Path(sotto_root).resolve()
+    tab = synth.load_table(root / "tts" / "data" / f"{table}.stt")
+    seq, phrases = synth.phone_plan(text, tab)
+    n = max(1, int(math.ceil(seq[-1]["t1"] / synth.FRAME)))
+    f0 = synth.f0_track(seq, phrases, tab["f0"], n)
+    out = []
+    i = 0
+    while i < len(seq):
+        q = seq[i]
+        if q["p"] != "PAU" and q["phrase"] >= 0:
+            phrase, word_idx = q["phrase"], q["word"]
+            w = phrases[phrase]["words"][word_idx]
+            if w.get("spell") and w["text"] in v3.WORD_IDS:
+                out.append(v3.WordEvent(w["text"]))
+                i += 1
+                while (i < len(seq) and seq[i]["p"] != "PAU"
+                       and seq[i]["phrase"] == phrase and seq[i]["word"] == word_idx):
+                    i += 1
+                continue
+        d = max(1, min(255, int(round(q["dur"] / 0.01))))
+        pitch = 0
+        if q["p"] != "PAU" and synth.is_vowel(q["p"]):
+            idx = min(n - 1, max(0, int((q["t0"] + q["t1"]) / (2 * synth.FRAME))))
+            pitch = symbolic.pitch_to_byte(float(np.clip(f0[idx] / tab["f0"], 0.5, 2.0)))
+        out.append(symbolic.Event(q["p"], d, int(q["stress"]), pitch))
+        i += 1
+    return tuple(out)
+
+
 def render_events(events: tuple[symbolic.Event, ...] | list[symbolic.Event],
                   sotto_root: str | Path, output_wav: str | Path,
                   *, table: str = "diphone", output_sot: str | Path | None = None,
@@ -75,16 +115,34 @@ def render_events(events: tuple[symbolic.Event, ...] | list[symbolic.Event],
     synth = load_sotto(sotto_root)
     root = Path(sotto_root).resolve()
     tab = synth.load_table(root / "tts" / "data" / f"{table}.stt")
+    from . import symbolic_v3 as v3
+
+    word_units = (synth.load_words() if any(isinstance(e, v3.WordEvent)
+                                            for e in events) else None)
     seq = []
+    word_spans = []
     time = 0.0
     for event in events:
-        if not isinstance(event, symbolic.Event):
-            raise TypeError("decoder must receive symbolic.Event values")
-        dur = event.seconds
-        seq.append(dict(p=event.phone, stress=event.stress,
-                        content=True, word=0, phrase=0,
-                        dur=dur, t0=time, t1=time + dur))
-        time += dur
+        if isinstance(event, v3.WordEvent):
+            if word_units is None or event.word not in word_units["words"]:
+                raise ValueError(f"Sotto word-unit table missing {event.word}")
+            frames = word_units["words"][event.word]
+            duration = len(frames) * synth.FRAME
+            # Speech-unit placeholder is silent until exact recorded word
+            # frames are inserted below. Crucially, text is never used.
+            seq.append(dict(p="PAU", stress=0, content=False,
+                            word=-1, phrase=-1, dur=duration,
+                            t0=time, t1=time + duration))
+            word_spans.append((time, event, frames))
+            time += duration
+        elif isinstance(event, symbolic.Event):
+            dur = event.seconds
+            seq.append(dict(p=event.phone, stress=event.stress,
+                            content=True, word=0, phrase=0,
+                            dur=dur, t0=time, t1=time + dur))
+            time += dur
+        else:
+            raise TypeError("decoder must receive explicit phoneme or radio word events")
     # Ensure diphone tables have PAU->first and last->PAU transitions.
     if seq[0]["p"] != "PAU":
         seq.insert(0, dict(p="PAU", stress=0, content=False, word=-1,
@@ -116,6 +174,24 @@ def render_events(events: tuple[symbolic.Event, ...] | list[symbolic.Event],
     import vocoder_lab as vl
     lr = sotto_lr.Sotto1200()
     wi = np.array([lr.wo_index(2 * np.pi * f / 8000) for f in f0])
+
+    # Whole-word NATO/callsign units use Sotto's recorded speech parameters.
+    # They are explicitly identified by the transmitter as word-unit tokens;
+    # *never* inferred from a similar-sounding phoneme sequence.
+    if word_spans:
+        shape_stage_count = 2 if word_units["shape_bits"] == 18 else 4
+        qvq = synth.vq()
+        for start, event, frames in word_spans:
+            start_frame = synth.fr_of(start)
+            ratio = symbolic.byte_to_pitch(event.pitch) or 1.0
+            dw = int(round(127 * np.log10(ratio)))
+            for j, frame in enumerate(frames):
+                k = start_frame + j
+                if 0 <= k < n:
+                    c[k] = sum(qvq.cb[s][frame["si"][s]]
+                               for s in range(shape_stage_count))
+                    ei[k], code[k] = frame["ei"], frame["code"]
+                    wi[k] = max(0, min(127, frame["wi"] + dw))
     shape = np.hstack([np.zeros((n, 1)), c]) @ vl.DCT
     params = dict(code=code, wi=wi, ei=np.clip(ei, 0, 31), shape=shape)
     bits = synth.encode(params)
@@ -138,6 +214,29 @@ def render_events(events: tuple[symbolic.Event, ...] | list[symbolic.Event],
                 substituted_diphones=int(subs),
                 output_wav=str(output_wav), output_sot=str(output_sot) if output_sot else None)
 
+
+
+
+
+def decode_packet_file_v3(packet_file: str | Path, sotto_root: str | Path,
+                          output_wav: str | Path, *, table: str = "diphone",
+                          output_sot: str | Path | None = None) -> dict:
+    """V3 receiver: explicit word IDs may select recorded radio speech units."""
+    from . import symbolic_v3 as v3
+    scan = v3.scan_stream(Path(packet_file).read_bytes())
+    if (scan.crc_rejects or scan.version_rejects or scan.dictionary_rejects
+            or scan.malformed_rejects or scan.truncated):
+        raise ValueError(f"input contains invalid or truncated v3 frames: {scan}")
+    recovered = v3.recover(scan.frames)
+    if not recovered.events:
+        raise ValueError("no phoneme or word events received")
+    result = render_events(recovered.events, sotto_root, output_wav,
+                           table=table, output_sot=output_sot)
+    return dict(result, complete=recovered.complete, good_frames=recovered.good_frames,
+                missing_frames=recovered.missing_frames,
+                duplicate_frames=recovered.duplicate_frames,
+                radio_word_units=sum(isinstance(e, v3.WordEvent)
+                                     for e in recovered.events))
 
 def decode_packet_file(packet_file: str | Path, sotto_root: str | Path,
                        output_wav: str | Path, *, table: str = "diphone",
