@@ -1,0 +1,129 @@
+# Phonelink
+
+**Experimental ultra-low-bitrate reconstructed speech for radio.**
+
+A separate, hardware-agnostic project exploring speech-to-discrete-units,
+low-rate packet transport, and speech reconstruction across **HF, VHF and UHF**.
+The long-term goal is real microphone **TX and RX on constrained radios** such
+as the Quansheng K6, but there is no claim of that yet.
+
+## Status (November 2026)
+
+- ✅ Text → eSpeak-NG phoneme notation → compact frozen byte-token dictionary.
+- ✅ Independent binary frame format with codebook hash, CRC16, sequence IDs,
+  packet erasure handling, and sender/receiver CLI.
+- ✅ Phoneme token packets → audible speech reconstruction on a desktop using
+  separately installed eSpeak-NG.
+- ✅ Deterministic frame loss/BER and burst erasure simulator.
+- ✅ Actual primitive DBPSK IQ waveform → **RFSim** fading/noise → differential
+  demodulator → bit, CRC and packet error measurements, with optional Hamming
+  (7,4) FEC. Ideal symbol timing and known packet boundaries assumed.
+- ✅ Freestanding ARM Cortex-M0 packet decoder, compiled and executed under
+  Unicorn instruction emulation. Approximately 1.85 KB flash code+dictionary
+  and no global RAM. **It does not generate voice or interface with K6 RF.**
+- ✅ Optional 'callsign phonetic spelling' of known transcripts.
+- ⚠️ Audio recording → phonemes requires a separately supplied external
+  recognizer; no on-K6 speech tokenizer or ASR exists yet.
+- ⚠️ No real HF modem/FEC/interleaving/clock recovery, no K6 microphone encoder,
+  no on-radio speech synth, no physical RF tests yet.
+
+## Why this matters
+
+A text-based phrase such as `CQ CQ this is AG7SU, five nine.` compresses to
+14 bytes of phoneme tokens plus 13 bytes of packet framing (27 bytes total).
+At 2.89 s of eSpeak reconstructed speech, that is **74.7 wire bits per
+second of synthetic speech** *before actual channel coding and modem overhead*.
+This measurement is NOT a live microphone speech codec rate, and the raw
+transcript's callsign pronunciation may be wrong. Use `--ham-callsigns` for
+phonetic callsign expansion (longer but more accurate speech).
+
+There are **two distinct paths** under investigation:
+
+1. **Semantic/phoneme transport**: text (currently) or future audio encoder
+   outputs phonemes/prosody; decoder synthesizes a different but readable voice.
+2. **Constrained MCU acoustic units**: a small fixed-point analyzer maps audio
+   to vector-quantized spectral/voicing features without word recognition.
+   It may preserve uncommon words and voices better, but likely uses more bits.
+
+## Setup
+
+Requirements: Python >=3.10 and `libespeak-ng1` + `espeak-ng-data` at runtime.
+Optional RFSim testing uses NumPy/SciPy and a local checkout of
+[tcarwash/RFSim](https://github.com/tcarwash/RFSim). No copying RFSim code or
+third-party speech models into this repository.
+
+```sh
+cd /storage5/dev/phonelink
+python3 -m pip install -e '.[test,sim]'  # or use an isolated uv environment
+python3 -m pytest -q
+```
+
+On the development workstation, the system Python can run the code directly:
+
+```sh
+PYTHONPATH=. python3 -m phonelink.cli encode \
+  --text 'CQ CQ this is AG7SU, five nine.' \
+  -o demo/cq.pl --reference-wav demo/cq-reference.wav
+
+PYTHONPATH=. python3 -m phonelink.cli decode \
+  -i demo/cq.pl -o demo/cq-reconstructed.wav
+
+PYTHONPATH=. python3 -m phonelink.cli benchmark \
+  --text 'CQ CQ this is AG7SU, five nine.' --ham-callsigns \
+  --loss 0.05 --ber 0.0005 --mtu 32 --output-wav demo/cq-loss.wav
+```
+
+**Note:** create `demo/` before using the examples, e.g. `mkdir -p demo`.
+
+### Optional microphone WAV ingestion
+
+The generic `encode-audio` command shells out **without a shell** to a
+trusted user-supplied ASR program which prints exactly the transcript on stdout.
+This is a convenient PC baseline, not a standalone voice encoder:
+
+```sh
+python3 -m phonelink.cli encode-audio \
+  -i recording.wav -o demo/recording.pl \
+  --stt-command 'python3 /path/to/my_transcriber.py {input}'
+```
+
+## Test against HF channels with RFSim
+
+```sh
+PYTHONPATH=.:/storage5/dev/rfsim python3 scripts/rfsim_sweep.py \
+  --profile mpp nvis-d --baud 31.25 62.5 125 \
+  --snr 8 12 18 --fec none hamming --seeds 11 12 \
+  --output demo/rfsim-sweep.json
+```
+
+This **does use** RFSim's actual `apply_iq` channel response, and demodulates
+the output, rather than pretending frame erasures are IQ propagation. It is
+not a deployable modem: symbol and packet start times are perfectly known,
+the DBPSK waveform is unshaped, no AGC/clock/carrier tracking, automatic
+acquisition, interleaver, proper FEC, RF amplifier or spectral mask tests.
+See `docs/experiments.md`.
+
+## K6 processor-level test (offline only)
+
+```sh
+PYTHONPATH=. python3 scripts/export_c.py
+bash scripts/k6_build.sh
+PYTHONPATH=. .venv/bin/python scripts/k6_emulate.py
+```
+
+The decoder is in `k6/phonelink_codec.c` (source-only, independently portable).
+No flashing or access to the physical radio happens, and it does not alter
+Flux or Sotto. See `docs/k6-architecture.md`.
+
+## Project boundaries
+
+- Keep Phonelink's codec, modem experiments and tests independently versioned.
+- Treat RFSim as a **separately installed** backend, never modify it
+  accidentally while prototyping here.
+- Treat K6 emulation as limited evidence. Do not modify or flash production
+  firmware until isolated modem + full firmware tests pass.
+- Track exact transcript, recording hashes, noise/channel model, BER/PER,
+  CPU cycles, memory, and pronunciation errors in experiment reports.
+
+MIT licensed original project code. eSpeak-NG, RFSim and Unicorn retain their
+own upstream licenses; this repository does not vendor their source.

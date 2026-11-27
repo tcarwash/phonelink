@@ -1,0 +1,40 @@
+# Phonelink agent instructions
+
+You are in an independent radio speech coding research repository, **not**
+the Flux firmware repo or RFSim repo.
+
+Goal: develop reproducible, extremely low bitrate reconstructed speech for
+HF/VHF/UHF, with eventual standalone K6 receiver and transmitter support.
+
+## Responsibilities
+
+- Put code, protocol definitions, tests, and experiment outputs here.
+- RFSim is installed at /storage5/dev/rfsim and is a read-only dependency.
+- Flux emulators are under /storage5/dev/flux-dev-sotto/sim/k6emu and used as
+  external references; do not change or flash Flux or seize the hardware bench.
+- Do not overwrite Sotto upstream or assume text-to-speech proof demonstrates
+  microphone-to-phoneme recognition.
+- Experiments must report actual demodulated BER/PER, RFSim profile, SNR, seed,
+  codec/frame overhead, speech sample duration and modem airtime.
+- Keep the frozen v1 dictionary stable. Changing it requires a new version and
+  compatibility tests.
+- Never call an IQ sample error an actual packet error without decoding it.
+- Cross-compile freestanding K6 code for Cortex-M0 without malloc or FPU and
+  verify host-vs-ARM equivalence. Distinguish CPU-only emulator from full K6
+  board/audio peripheral simulation.
+- Don't claim on-device voice TX/RX before real mic and speaker paths operate.
+- No physical transmission without human authorization and legal frequency.
+- No pretrained model downloads or private voice recording uploads without
+  user agreement. Avoid bundling non-MIT audio/RF library source.
+
+## Core tests
+
+```sh
+PYTHONPATH=.:/storage5/dev/rfsim pytest -q
+PYTHONPATH=. python3 scripts/export_c.py
+bash scripts/k6_build.sh
+PYTHONPATH=. .venv/bin/python scripts/k6_emulate.py
+PYTHONPATH=.:/storage5/dev/rfsim python3 scripts/rfsim_sweep.py \
+  --profile awgn mpp nvis-d --baud 31.25 125 \
+  --snr 12 --seeds 11 12 --fec none hamming
+```

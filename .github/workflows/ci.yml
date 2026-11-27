@@ -1,0 +1,24 @@
+name: Phonelink tests
+on:
+  push:
+  pull_request:
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install eSpeak-NG, Clang, and Python dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libespeak-ng1 espeak-ng-data clang llvm
+          python -m pip install -e '.[test,sim,emu]'
+      - name: Unit and native C equivalence
+        run: python -m pytest -q
+      - name: Cortex-M0 cross-compile and CPU emulation
+        run: |
+          python scripts/export_c.py
+          bash scripts/k6_build.sh
+          PYTHONPATH=. python scripts/k6_emulate.py
