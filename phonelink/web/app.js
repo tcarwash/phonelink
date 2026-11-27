@@ -214,6 +214,9 @@ function renderSession() {
   if (!state.session) return;
   const sess = state.session;
   show("setup", false); show("studio", true);
+  show("exportZip", true);
+  byId("recordTab").disabled=false;
+  byId("trainTab").disabled=false;
   setLabMode("record");
   text("activeCall", sess.callsign);
   text("sessionCreated", "Created " + new Date(sess.created_utc).toLocaleString() + " • locally stored");
@@ -434,6 +437,19 @@ function changeSession() {
   sessionStorage.removeItem("phonelink-session-id");
   show("setup",true);show("studio",false);
 }
+function ttsOnlyGuest() {
+  if(isBusy())return;
+  state.session=null;
+  clearPreview();
+  show("setup",false);show("studio",true);
+  show("exportZip",false);
+  byId("recordTab").disabled=true;
+  byId("trainTab").disabled=true;
+  text("activeCall","VOICE LAB");
+  text("sessionCreated","Synthetic speech demonstration • no recording, callsign or consent required");
+  setLabMode("tts");
+}
+byId("tryTts").addEventListener("click",ttsOnlyGuest);
 byId("createSession").addEventListener("click",newSession);
 byId("findSessions").addEventListener("click",findSessions);
 byId("recordButton").addEventListener("click",beginRecording);
@@ -468,7 +484,7 @@ function labStatus(id, message, type="normal") {
   element.className = "status-message " + (type==="normal" ? "" : type);
 }
 function setLabMode(mode) {
-  if(!LAB_MODES.includes(mode) || !state.session || isBusy()) return;
+  if(!LAB_MODES.includes(mode) || (!state.session && mode!=="tts") || isBusy()) return;
   labState.mode = mode;
   for(const which of LAB_MODES) {
     show(which+"Workspace", mode===which);
@@ -640,7 +656,7 @@ byId("ttsModelSelect").addEventListener("change",e=>updateModelSelection(e.targe
 byId("startTraining").addEventListener("click",startLocalTraining);
 byId("generateTts").addEventListener("click",generateTtsTest);
 byId("auditionButton").addEventListener("click",auditionRecordedTake);
-byId("openTrainFromTts").addEventListener("click",()=>setLabMode("train"));
+byId("openTrainFromTts").addEventListener("click",()=>state.session?setLabMode("train"):changeSession());
 
 const cached=sessionStorage.getItem("phonelink-session-id");
 if(cached && /^[0-9a-f]{32}$/.test(cached)) loadSession(cached);

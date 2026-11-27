@@ -227,7 +227,7 @@ class WorkbenchStore:
             if row is None:
                 raise WorkbenchError("Session not found", 404)
             recs = db.execute(
-                "SELECT * FROM recordings WHERE session_id=? ORDER BY created_utc, id", (sid,)
+                "SELECT * FROM recordings WHERE session_id=? ORDER BY created_utc, rowid", (sid,)
             ).fetchall()
         session = dict(row)
         session["consent"] = bool(session["consent"])

@@ -1,7 +1,10 @@
 # Acoustic training and TTS experiments in the Phonelink workbench
 
 The local browser workbench has three modes: **Record speech**,
-**Train & evaluate** and **Text-to-speech tests**.
+**Train & evaluate** and **Text-to-speech tests**. You can use **Try TTS
+without recording** on the welcome page to test the generic synthetic
+speech and acoustic models without making a speaker session; training
+from your own recordings requires a separately authorized session.
 
 ## What is trained now
 

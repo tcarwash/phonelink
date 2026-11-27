@@ -68,6 +68,8 @@ def test_private_speaker_training_and_distinct_validation(tmp_path):
         lab.start_training(sid)
     one=store.add_recording(sid,"core-enrollment-01",wav_tone(sec=4))
     two=store.add_recording(sid,"refine-02",wav_tone(sec=4))
+    # Insert order, not random ID sort, defines the held-out last take.
+    assert [x["id"] for x in store.session(sid)["recordings"]] == [one["id"],two["id"]]
     job=lab.start_training(sid,size=16)
     assert re.fullmatch("[0-9a-f]{32}",job["id"])
     deadline=time.monotonic()+30
