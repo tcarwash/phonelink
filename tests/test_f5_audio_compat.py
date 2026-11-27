@@ -6,7 +6,10 @@ import types
 
 import numpy as np
 import pytest
-import soundfile as sf
+
+# F5-TTS is optional: the core/CI install deliberately excludes its
+# heavy audio runtime. Exercise these tests when SoundFile is installed.
+sf = pytest.importorskip("soundfile")
 
 from phonelink.f5_audio_compat import install_pcm_wav_backend, load_pcm_wav
 
