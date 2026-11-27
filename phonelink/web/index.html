@@ -41,6 +41,12 @@
           <button id="changeSession" class="secondary">Change session</button>
         </div>
       </div>
+      <nav class="lab-tabs" aria-label="Speech laboratory tools">
+        <button id="recordTab" class="lab-tab active" type="button" aria-pressed="true">Record speech</button>
+        <button id="trainTab" class="lab-tab" type="button" aria-pressed="false">Train & evaluate</button>
+        <button id="ttsTab" class="lab-tab" type="button" aria-pressed="false">Text-to-speech tests</button>
+      </nav>
+      <div id="recordWorkspace">
       <div class="progress-area">
         <div class="progress-head"><strong id="progressCount">Core recording needed</strong><span id="takeCount">0 / 8 refinements • 0 takes saved</span></div>
         <div class="progress-track"><div id="progressFill"></div></div>
@@ -99,6 +105,85 @@
         </div>
       </div>
       <div class="footer-note">For reproducible research, keep your microphone placement consistent across a session. You can mark takes rejected or permanently delete them. Core completion is a collection milestone, not a voice-model quality guarantee. Partial exports remain available and rejected takes retain their review status.</div>
+      </div>
+
+      <section id="trainWorkspace" class="hidden lab-content" aria-label="Acoustic model training">
+        <div class="lab-card">
+          <div class="eyebrow">ACOUSTIC CODEC / LOCAL TRAINING</div>
+          <h2>Train a speech-unit dictionary</h2>
+          <p>Fit a compact LPC spectral codebook using the <strong>kept takes</strong> in this session. This trains how acoustic features are compressed and reconstructed—not a TTS voice model or a clone of your voice.</p>
+          <div class="lab-fieldrow">
+            <label class="field"><span>Acoustic codebook size</span><select id="trainSize">
+              <option value="64" selected>64 units · 450/900/1200 bps</option>
+              <option value="32">32 units · experimental</option>
+              <option value="16">16 units · experimental</option>
+            </select></label>
+            <div class="lab-field"><div class="field-subtitle">Training data</div><div id="trainingDataSummary">No kept recordings yet</div></div>
+          </div>
+          <button id="startTraining" class="primary" type="button">Train local acoustic model</button>
+          <p id="trainingStatus" class="status-message" role="status" aria-live="polite">Record and keep a take, then train here.</p>
+          <p class="fineprint">Training never uploads audio. Your model stays in the private datasets folder. Held-out scores are LPC feature errors, <em>not</em> proof of intelligibility or speaker identity.</p>
+        </div>
+
+        <div class="lab-card">
+          <div class="eyebrow">MODELS / PROVENANCE</div>
+          <h2>Available acoustic models</h2>
+          <label class="field"><span>Choose dictionary for listening tests</span><select id="modelSelect"></select></label>
+          <div id="modelMetrics" class="metrics"></div>
+        </div>
+
+        <div class="lab-card">
+          <div class="eyebrow">A/B LISTENING</div>
+          <h2>Hear your recording through the codec</h2>
+          <p>Select one saved take and compare its original 8 kHz audio against the reconstructed LPC audio. This is not text-to-speech; it is an acoustic round trip.</p>
+          <div class="lab-fieldrow">
+            <label class="field"><span>Recording</span><select id="auditionRecording"></select></label>
+            <label class="field"><span>Acoustic source bitrate</span><select id="auditionBitrate">
+              <option value="1200">1,200 bps</option><option value="900" selected>900 bps</option><option value="450">450 bps</option>
+            </select></label>
+          </div>
+          <button id="auditionButton" class="primary" type="button">Encode & audition recording</button>
+          <div id="auditionPlayer" class="lab-players hidden">
+            <label><span>Original 8 kHz PCM</span><audio id="auditionReference" controls preload="none"></audio></label>
+            <label><span>Compressed & resynthesized</span><audio id="auditionDecoded" controls preload="none"></audio></label>
+          </div>
+          <p id="auditionStatus" class="status-message" role="status"></p>
+        </div>
+      </section>
+
+      <section id="ttsWorkspace" class="hidden lab-content" aria-label="Text to speech tests">
+        <div class="lab-card">
+          <div class="eyebrow">TEXT-TO-SPEECH / PC SYNTHESIS</div>
+          <h2>Type something. Hear the codec.</h2>
+          <p>Generate speech from text using a local eSpeak-NG synthetic voice and compare it with speech reconstructed by Phonelink's acoustic codec. <strong>The trained acoustic dictionary does not turn text into your voice.</strong> Speaker-conditioned personal TTS remains a separate research goal.</p>
+          <label class="field"><span>Text to speak</span>
+            <textarea id="ttsText" rows="4" maxlength="240">CQ CQ, this is AG7SU. Uh, can you repeat that last number? The band sounds great today!</textarea>
+          </label>
+          <label class="field"><span>Acoustic codebook for reconstruction</span><select id="ttsModelSelect"></select></label>
+          <div class="lab-fieldrow">
+            <label class="field"><span>Synthetic TTS voice</span><select id="ttsVoice">
+              <option value="en-us" selected>English · US (synthetic)</option>
+              <option value="en">English · general (synthetic)</option>
+              <option value="en+f3">Synthetic feminine</option>
+              <option value="en+m3">Synthetic masculine</option>
+            </select></label>
+            <label class="field"><span>Acoustic bitrate</span><select id="ttsBitrate">
+              <option value="1200">1,200 bps</option>
+              <option value="900" selected>900 bps</option>
+              <option value="450">450 bps</option>
+            </select></label>
+          </div>
+          <div class="action-row">
+            <button id="generateTts" class="primary" type="button">Generate comparison</button>
+            <button id="openTrainFromTts" class="secondary" type="button">Go to codec training</button>
+          </div>
+          <div id="ttsPlayers" class="lab-players hidden">
+            <label><span>Original synthesized speech</span><audio id="ttsReference" controls preload="none"></audio></label>
+            <label><span>Through selected acoustic codec</span><audio id="ttsDecoded" controls preload="none"></audio></label>
+          </div>
+          <p id="ttsStatus" class="status-message" role="status" aria-live="polite">Select an acoustic model in Train & evaluate, then enter a sentence and generate audio.</p>
+        </div>
+      </section>
     </section>
   </main>
   <script src="/assets/app.js" defer></script>

@@ -143,9 +143,22 @@ Raw recordings are private and stay under ./datasets/ (gitignored); they are
 The server binds only to localhost. To access from another computer, use an
 SSH port-forward to localhost:5087 rather than exposing a microphone database.
 
-See [workbench guide](docs/training-workbench.md). Collection completion is
-not proof that a voice model is trained or sounds natural; **no voice model is
-trained automatically** by the workbench.
+The same browser also provides **Train & evaluate** (fit a local acoustic
+codebook from kept recordings, inspect holdout LPC errors and A/B audition
+your speech) and **Text-to-speech tests** (type a message, render with a
+local generic eSpeak-NG voice and compare the original against the 450/900/
+1200 bps acoustic codec reconstruction). The workbench never sends recorded
+audio to any external API. **Training an LPC codebook is not training a
+personal TTS voice or voice clone**; true speaker-conditioned TTS is future
+research.
+
+Two pre-trained generic **acoustic dictionary baselines** are included:
+a single-speaker LJ Speech public-domain codebook and a mixed LJ Speech +
+VCTK CC BY 4.0 codebook, trained and tested on an unseen VCTK speaker.
+Both come with reproducible scripts, licenses, metadata and holdout
+metrics. See [training/TTS laboratory details](docs/training-tts-lab.md)
+and [workbench guide](docs/training-workbench.md). Collection completion
+is not proof that a voice model is trained or sounds natural.
 
 ## Intended Data2G application architecture
 

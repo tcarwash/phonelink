@@ -214,6 +214,7 @@ function renderSession() {
   if (!state.session) return;
   const sess = state.session;
   show("setup", false); show("studio", true);
+  setLabMode("record");
   text("activeCall", sess.callsign);
   text("sessionCreated", "Created " + new Date(sess.created_utc).toLocaleString() + " • locally stored");
   byId("exportZip").href = "/api/session/"+sess.id+"/export";
@@ -457,5 +458,189 @@ byId("changeSession").addEventListener("click",changeSession);
 byId("callsign").addEventListener("input",(e)=>{
   e.target.value=e.target.value.toUpperCase();
 });
+
+// Local speech model training + TTS codec testing (speaker identity stays in session metadata).
+const labState = {mode:"record", models:[], modelId:null, training:false};
+const LAB_MODES = ["record","train","tts"];
+function labStatus(id, message, type="normal") {
+  const element = byId(id);
+  element.textContent = String(message);
+  element.className = "status-message " + (type==="normal" ? "" : type);
+}
+function setLabMode(mode) {
+  if(!LAB_MODES.includes(mode) || !state.session || isBusy()) return;
+  labState.mode = mode;
+  for(const which of LAB_MODES) {
+    show(which+"Workspace", mode===which);
+    const tab = byId(which+"Tab");
+    tab.classList.toggle("active", mode===which);
+    tab.setAttribute("aria-pressed", String(mode===which));
+  }
+  if(mode==="train") {
+    renderTrainingData();
+    refreshModels().catch(e=>labStatus("trainingStatus",e.message,"error"));
+  }
+  if(mode==="tts") {
+    refreshModels().catch(e=>labStatus("ttsStatus",e.message,"error"));
+  }
+}
+function renderTrainingData() {
+  if (!state.session) return;
+  const recordings=state.session.recordings.filter(r=>r.status==="keep");
+  const duration=recordings.reduce((sum,r)=>sum+Number(r.duration_seconds),0);
+  text("trainingDataSummary", recordings.length+" kept take"+(recordings.length===1?"":"s")+
+    " • "+seconds(duration)+" total (maximum 10 minutes)");
+  byId("startTraining").disabled=!recordings.length || labState.training;
+  const opts=byId("auditionRecording");
+  const previous=opts.value;
+  opts.replaceChildren(...recordings.map(r=>{
+    const p=state.session.prompts.find(x=>x.id===r.prompt_id);
+    return new Option((p?.title||r.prompt_id)+" • "+seconds(r.duration_seconds),r.id);
+  }));
+  if(recordings.some(r=>r.id===previous)) opts.value=previous;
+  byId("auditionButton").disabled=!recordings.length || !labState.modelId;
+}
+async function refreshModels(preferred=null) {
+  const data=await api("/api/lab/models");
+  labState.models=data;
+  const current=preferred || labState.modelId || "mixed-lpc64-public";
+  const found=data.find(x=>x.id===current) || data[0];
+  labState.modelId=found?.id || null;
+  for(const id of ["modelSelect","ttsModelSelect"]) {
+    const select=byId(id);
+    select.replaceChildren(...data.map(m=>new Option(
+      (m.scope==="public" ? "OPEN • ":"LOCAL • ")+m.label,m.id
+    )));
+    if(found)select.value=found.id;
+  }
+  renderModelMetrics();
+  if(state.session)renderTrainingData();
+  byId("generateTts").disabled=!found;
+  if(!found)labStatus("ttsStatus","No acoustic dictionary found; load or train a model first.","error");
+  return data;
+}
+function renderModelMetrics() {
+  const m=labState.models.find(x=>x.id===labState.modelId);
+  if(!m) {text("modelMetrics","No acoustic models available.");return;}
+  const train=m.training?.lpc_reflection_mse;
+  const valid=m.validation?.lpc_reflection_mse;
+  const message=[
+    m.description||"Experimental LPC acoustic codebook",
+    "Type: "+(m.scope==="public"?"open-data base":"locally trained session model")+
+       " • "+m.codebook_entries+" spectral units • codebook tag "+m.codebook_tag,
+    "Training: "+m.train_clips+" recordings / "+seconds(m.train_audio_seconds)+
+      " • LPC feature error "+(train??"n/a"),
+    "Validation: "+m.validation_clips+" recordings / "+seconds(m.validation_audio_seconds)+
+      " • LPC feature error "+(valid??"n/a"),
+    ...(m.validation_new_speaker ? [
+      "Unseen speaker validation • LPC error "+m.validation_new_speaker.lpc_reflection_mse
+    ] : []),
+    m.holdout_method||m.split_note||"No independent speaker held-out score",
+    m.scope==="public" ? (m.sources
+      ? "Sources: LJ Speech (public domain) + VCTK (CC BY 4.0, University of Edinburgh)."
+      : "Source: LJ Speech • public domain.") :
+      "Stored privately on this workstation; source audio is not uploaded.",
+    "This is NOT a text-to-speech voice model or a trained speaker clone."
+  ];
+  text("modelMetrics",message.join("\n"));
+}
+function updateModelSelection(id) {
+  if (!labState.models.some(m=>m.id===id))return;
+  labState.modelId=id;
+  byId("modelSelect").value=id;
+  byId("ttsModelSelect").value=id;
+  renderModelMetrics();
+}
+async function startLocalTraining() {
+  if(labState.training || !state.session)return;
+  labState.training=true;
+  byId("startTraining").disabled=true;
+  try {
+    const job=await api("/api/lab/train",{
+      method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({session_id:state.session.id,size:Number(byId("trainSize").value)})
+    });
+    labStatus("trainingStatus","Training requested. This uses only kept audio on your workstation.");
+    const deadline=Date.now()+5*60*1000;
+    while(Date.now()<deadline) {
+      await new Promise(resolve=>setTimeout(resolve,900));
+      const stateNow=await api("/api/lab/jobs/"+job.id);
+      labStatus("trainingStatus",stateNow.progress||stateNow.status);
+      if(stateNow.status==="complete"){
+        await refreshModels(stateNow.result.id);
+        labStatus("trainingStatus","Saved local acoustic dictionary. You can now A/B test your recording or text-to-speech.","success");
+        return;
+      }
+      if(stateNow.status==="error")throw new Error(stateNow.error||"Training failed");
+    }
+    throw new Error("Training status timed out; refresh Train & evaluate to inspect saved models.");
+  } catch(e) {
+    labStatus("trainingStatus",e.message||String(e),"error");
+  } finally {
+    labState.training=false;
+    renderTrainingData();
+  }
+}
+function setPlayer(id,url) {
+  const audio=byId(id);
+  audio.src=url;
+  audio.load();
+}
+async function generateTtsTest() {
+  if (!labState.modelId)return labStatus("ttsStatus","Choose an acoustic model in Train & evaluate.","error");
+  const button=byId("generateTts");button.disabled=true;
+  try {
+    labStatus("ttsStatus","Generating local synthetic speech and LPC reconstruction…");
+    const result=await api("/api/lab/tts",{
+      method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({
+        text:byId("ttsText").value,voice:byId("ttsVoice").value,
+        model_id:labState.modelId,bitrate:Number(byId("ttsBitrate").value)
+      })
+    });
+    setPlayer("ttsReference",result.reference_url);
+    setPlayer("ttsDecoded",result.decoded_url);
+    show("ttsPlayers",true);
+    labStatus("ttsStatus",result.bitrate_bps+" source bps • "+seconds(result.source_duration_s)+
+      " • "+result.acoustic_source_bytes+" acoustic bytes. Both samples use generic synthetic TTS; neither is a learned personal voice.","success");
+  } catch(e) {
+    labStatus("ttsStatus",e.message||String(e),"error");
+  } finally {
+    button.disabled=false;
+  }
+}
+async function auditionRecordedTake() {
+  if(!labState.modelId)return labStatus("auditionStatus","Select an acoustic model first.","error");
+  const rid=byId("auditionRecording").value;
+  if(!rid)return labStatus("auditionStatus","Record and keep a sample first.","error");
+  const button=byId("auditionButton");button.disabled=true;
+  try {
+    labStatus("auditionStatus","Reconstructing your saved take…");
+    const data=await api("/api/lab/audition",{
+      method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({
+        recording_id:rid,model_id:labState.modelId,
+        bitrate:Number(byId("auditionBitrate").value)
+      })
+    });
+    setPlayer("auditionReference",data.reference_url);
+    setPlayer("auditionDecoded",data.decoded_url);
+    show("auditionPlayer",true);
+    labStatus("auditionStatus",data.bitrate_bps+" source bps • "+
+      data.acoustic_source_bytes+" coded bytes; compare consonants, pitch and pauses.","success");
+  } catch(e) {
+    labStatus("auditionStatus",e.message||String(e),"error");
+  } finally {
+    button.disabled=false;
+  }
+}
+for(const mode of LAB_MODES)byId(mode+"Tab").addEventListener("click",()=>setLabMode(mode));
+byId("modelSelect").addEventListener("change",e=>updateModelSelection(e.target.value));
+byId("ttsModelSelect").addEventListener("change",e=>updateModelSelection(e.target.value));
+byId("startTraining").addEventListener("click",startLocalTraining);
+byId("generateTts").addEventListener("click",generateTtsTest);
+byId("auditionButton").addEventListener("click",auditionRecordedTake);
+byId("openTrainFromTts").addEventListener("click",()=>setLabMode("train"));
+
 const cached=sessionStorage.getItem("phonelink-session-id");
 if(cached && /^[0-9a-f]{32}$/.test(cached)) loadSession(cached);

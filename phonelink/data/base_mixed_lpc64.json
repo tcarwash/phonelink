@@ -1,0 +1,89 @@
+{
+  "schema": 1,
+  "id": "mixed-lpc64-public",
+  "label": "Open-data mixed-speaker LPC dictionary (64 units)",
+  "kind": "acoustic-codebook",
+  "type": "public-base",
+  "voice_clone": false,
+  "tts_model": false,
+  "description": "64-entry generic acoustic spectral dictionary trained on public-domain LJ Speech plus VCTK p227 (8x oversampled), evaluated on unseen speaker p318. Not a TTS or speaker model.",
+  "codebook_entries": 64,
+  "codebook_tag": "de3b848e",
+  "train_clips": 56,
+  "validation_clips": 20,
+  "train_audio_seconds": 369.0,
+  "validation_audio_seconds": 113.0,
+  "sources": [
+    {
+      "corpus": "LJSpeech-1.1",
+      "license": "public domain",
+      "url": "https://keithito.com/LJ-Speech-Dataset/"
+    },
+    {
+      "corpus": "CSTR VCTK 0.92",
+      "license": "CC BY 4.0",
+      "attribution": "CSTR VCTK Corpus, University of Edinburgh",
+      "url": "https://datashare.ed.ac.uk/items/30e7453c-9ea8-48b4-8e18-f96d0dc62928/full"
+    }
+  ],
+  "split_note": "LJ001 48 + VCTK p227 8 train; LJ002 12 same-speaker and p318 8 unseen-speaker validation. No speaker cloning.",
+  "train_speaker_count": 2,
+  "validation_heldout_speaker_count": 1,
+  "speaker_weight_note": "VCTK p227 spectral frames repeated 8 times to balance k-means; duration counts are unweighted raw audio.",
+  "training": {
+    "non_silent_frames": 35928,
+    "lpc_reflection_mse": 0.02012366,
+    "vs_mean_envelope_mse": 0.08604612,
+    "relative_distortion_reduction_pct": 76.61,
+    "metric_note": "LPC reflection-coefficient vector MSE; not speech quality or MOS"
+  },
+  "validation": {
+    "non_silent_frames": 3594,
+    "lpc_reflection_mse": 0.03077421,
+    "vs_mean_envelope_mse": 0.09873005,
+    "relative_distortion_reduction_pct": 68.83,
+    "metric_note": "LPC reflection-coefficient vector MSE; not speech quality or MOS"
+  },
+  "validation_new_speaker": {
+    "non_silent_frames": 2055,
+    "lpc_reflection_mse": 0.01978253,
+    "vs_mean_envelope_mse": 0.0676077,
+    "relative_distortion_reduction_pct": 70.74,
+    "metric_note": "LPC reflection-coefficient vector MSE; not speech quality or MOS"
+  },
+  "comparison": {
+    "ljspeech_only_on_lj_validation": {
+      "non_silent_frames": 3594,
+      "lpc_reflection_mse": 0.0269156,
+      "vs_mean_envelope_mse": 0.09873005,
+      "relative_distortion_reduction_pct": 72.74,
+      "metric_note": "LPC reflection-coefficient vector MSE; not speech quality or MOS"
+    },
+    "ljspeech_only_on_vctk_unseen_speaker": {
+      "non_silent_frames": 2055,
+      "lpc_reflection_mse": 0.04990136,
+      "vs_mean_envelope_mse": 0.0676077,
+      "relative_distortion_reduction_pct": 26.19,
+      "metric_note": "LPC reflection-coefficient vector MSE; not speech quality or MOS"
+    },
+    "mixed_on_lj_validation": {
+      "non_silent_frames": 3594,
+      "lpc_reflection_mse": 0.03077421,
+      "vs_mean_envelope_mse": 0.09873005,
+      "relative_distortion_reduction_pct": 68.83,
+      "metric_note": "LPC reflection-coefficient vector MSE; not speech quality or MOS"
+    },
+    "mixed_on_vctk_unseen_speaker": {
+      "non_silent_frames": 2055,
+      "lpc_reflection_mse": 0.01978253,
+      "vs_mean_envelope_mse": 0.0676077,
+      "relative_distortion_reduction_pct": 70.74,
+      "metric_note": "LPC reflection-coefficient vector MSE; not speech quality or MOS"
+    }
+  },
+  "rights_note": "LJ Speech public domain; VCTK CC BY 4.0 attribution applies to training source and derived acoustic model. No raw samples bundled.",
+  "manifest_sha256": {
+    "ljspeech": "dc745c19e0bdf016bbc4ecb6f59e803484a1c77938b155eb356c31c068955cb2",
+    "vctk": "81b36a5b0eb8de94c9503f98850c72633d38b610a0b1407d295270f2d6c45979"
+  }
+}

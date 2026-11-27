@@ -1,0 +1,41 @@
+{
+  "schema": 1,
+  "id": "ljspeech-lpc64-public",
+  "label": "Open-data LPC acoustic dictionary (64 units)",
+  "kind": "acoustic-codebook",
+  "type": "public-base",
+  "voice_clone": false,
+  "tts_model": false,
+  "description": "Vector-quantized LPC spectral envelopes. This changes reconstructed sound; it does not learn a text-to-speech voice or the original speaker's identity.",
+  "license": "LJSpeech-1.1 public-domain source audio",
+  "source": "https://keithito.com/LJ-Speech-Dataset/",
+  "subset_mirror": "https://huggingface.co/datasets/flexthink/ljspeech",
+  "split_note": "train: LJ001 first 48 / validation: LJ002 first 12 (different text chapters, SAME speaker). No speaker-independent generalization claim.",
+  "codebook_entries": 64,
+  "codebook_tag": "55313300",
+  "train_clips": 48,
+  "validation_clips": 12,
+  "train_audio_seconds": 318.62,
+  "validation_audio_seconds": 71.78,
+  "training": {
+    "non_silent_frames": 15952,
+    "lpc_reflection_mse": 0.02164028,
+    "vs_mean_envelope_mse": 0.0875756,
+    "relative_distortion_reduction_pct": 75.29,
+    "metric_note": "LPC reflection-coefficient vector MSE; not speech quality or MOS"
+  },
+  "validation": {
+    "non_silent_frames": 3594,
+    "lpc_reflection_mse": 0.0269156,
+    "vs_mean_envelope_mse": 0.09873005,
+    "relative_distortion_reduction_pct": 72.74,
+    "metric_note": "LPC reflection-coefficient vector MSE; not speech quality or MOS"
+  },
+  "codec_bitrates_bps": [
+    450,
+    900,
+    1200
+  ],
+  "audio_validation_note": "No listening-based intelligibility or quality measurement; holdout is the same LJSpeech speaker.",
+  "training_source_manifest_sha256": "dc745c19e0bdf016bbc4ecb6f59e803484a1c77938b155eb356c31c068955cb2"
+}

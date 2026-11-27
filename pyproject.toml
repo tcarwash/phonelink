@@ -4,13 +4,13 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "phonelink-radio"
-version = "0.1.0"
+version = "0.2.0"
 description = "Experimental phoneme-token ultra-low-bitrate speech transport for HF/VHF/UHF"
 readme = "README.md"
 requires-python = ">=3.10"
 license = {text = "MIT"}
 authors = [{name = "Phonelink contributors"}]
-dependencies = []
+dependencies = ["numpy>=1.26", "scipy>=1.11"]
 
 [project.optional-dependencies]
 test = ["pytest>=8", "numpy>=1.26"]
@@ -25,7 +25,7 @@ phonelink-workbench = "phonelink.workbench:main"
 packages = ["phonelink"]
 
 [tool.setuptools.package-data]
-phonelink = ["data/*.json", "web/*.html", "web/*.js", "web/*.css"]
+phonelink = ["data/*.json", "data/*.npz", "web/*.html", "web/*.js", "web/*.css"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

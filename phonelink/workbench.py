@@ -33,6 +33,8 @@ from uuid import uuid4
 import wave
 import zipfile
 
+from .lab import LabService, LabError
+
 
 CALLSIGN = re.compile(r"^[A-Z0-9]{1,4}[0-9][A-Z0-9]{1,6}(?:/[A-Z0-9]{1,6})?$")
 ID = re.compile(r"^[0-9a-f]{32}$")
@@ -436,6 +438,19 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             return self._json({"ok": True, "storage": "local", "version": 1})
         if path == "/api/prompts":
             return self._json(PROMPTS)
+        if path == "/api/lab/models":
+            return self._json(self.server.lab.models())
+        if re.fullmatch(r"/api/lab/jobs/[0-9a-f]{32}", path):
+            return self._json(self.server.lab.job(path.rsplit("/", 1)[-1]))
+        if re.fullmatch(r"/api/lab/previews/[0-9a-f]{32}/(?:source|decoded)\.wav", path):
+            parts=path.split("/")
+            filename=parts[-1]
+            preview_id=parts[-2]
+            file=self.server.lab.preview_file(preview_id, filename)
+            self._headers(200,"audio/wav",file.stat().st_size)
+            with file.open("rb") as stream:
+                shutil.copyfileobj(stream,self.wfile)
+            return
         if path == "/api/sessions":
             call = parse_qs(url.query).get("callsign", [""])[0]
             return self._json(self.store.recent(call))
@@ -471,6 +486,20 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
     def _post(self):
         self._origin()
         url = urlparse(self.path)
+        if url.path == "/api/lab/train":
+            payload=self._request_json()
+            return self._json(self.server.lab.start_training(
+                payload.get("session_id", ""), payload.get("size", 64)), 202)
+        if url.path == "/api/lab/tts":
+            payload=self._request_json()
+            return self._json(self.server.lab.tts(
+                payload.get("text", ""), payload.get("voice", "en-us"),
+                payload.get("model_id", ""),payload.get("bitrate", 900)), 201)
+        if url.path == "/api/lab/audition":
+            payload=self._request_json()
+            return self._json(self.server.lab.audition_recording(
+                payload.get("recording_id", ""), payload.get("model_id", ""),
+                payload.get("bitrate", 900)),201)
         if url.path == "/api/sessions":
             data = self._request_json()
             return self._json(self.store.new_session(
@@ -509,7 +538,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
     def _dispatch(self, func):
         try:
             func()
-        except WorkbenchError as e:
+        except (WorkbenchError, LabError) as e:
             self._json({"error": str(e)}, e.status)
         except (BrokenPipeError, ConnectionResetError):
             pass
@@ -528,6 +557,7 @@ def make_server(host: str, port: int, dataset_path: str | Path) -> ThreadingHTTP
         raise ValueError("For security, bind only to localhost and use an SSH tunnel for remote access.")
     server = ThreadingHTTPServer((host, port), WorkbenchHandler)
     server.store = WorkbenchStore(dataset_path)
+    server.lab = LabService(server.store)
     server.daemon_threads = True
     return server
 
