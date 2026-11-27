@@ -1,6 +1,11 @@
 """F5-TTS synthesis subprocess. Reads trusted JSON on stdin; called by local server."""
 import json,sys
 from pathlib import Path
+from phonelink.f5_audio_compat import install_pcm_wav_backend
+
+# TorchAudio 2.9 delegates reads to a CUDA-linked TorchCodec wheel on Linux.
+# Phonelink references are approved PCM WAV, handled safely via SoundFile.
+install_pcm_wav_backend()
 from f5_tts.api import F5TTS
 
 def main():

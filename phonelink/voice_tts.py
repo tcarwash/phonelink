@@ -408,7 +408,7 @@ class VoiceTTSService:
         if completed.returncode:raise TTSLabError("Dataset preparation failed; see finetune.log")
         self._update(jid,progress="Fine-tuning pretrained F5-TTS (model weights use CC BY-NC)")
         cmd=[
-            str(F5_PY),"-m","f5_tts.train.finetune_cli",
+            str(F5_PY),str(REPO/"scripts/f5_train_compat.py"),
             "--exp_name","F5TTS_v1_Base","--dataset_name",dataset,
             "--finetune","--learning_rate","1e-5",
             "--epochs",str(epochs),

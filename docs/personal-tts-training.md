@@ -143,6 +143,44 @@ still establish checkpoint generation and actual model quality
 on approved transcripts. Do not claim a trained personal voice
 before that occurs. See [ROCm setup](f5-rocm-setup.md).
 
+### ROCm / TorchCodec audio loading compatibility
+
+On the RX 6700 XT workstation, the first approved one-epoch attempt
+successfully prepared the 62-clip private training dataset and obtained
+the noncommercial F5 pretrained model checkpoint, but failed at the first
+DataLoader batch (0/29 updates). TorchAudio 2.9 imported the Linux TorchCodec
+binary, which raised an OSError for missing NVIDIA CUDA libnvrtc.so.13.
+This is an audio I/O wheel mismatch, not a bad WAV or a transcript issue.
+It is not fixed by installing NVIDIA CUDA on the AMD workstation.
+
+The Phonelink F5 launcher now uses a **process-local PCM WAV backend**:
+SoundFile reads integer WAV clips and returns normalized float32,
+channel-first Torch tensors. This bypasses TorchCodec for the approved
+audio-input paths while leaving the external F5-TTS checkout and the
+existing ROCm Torch installation unchanged. The personal TTS inference
+entrypoint uses the same WAV compatibility backend.
+
+The Phonelink launcher also limits the F5 DataLoader to two worker
+processes rather than the upstream default of 16 (which exceeded the
+desktop's recommended worker count). It can be tuned with
+PHONELINK_F5_NUM_WORKERS=1..8. This setting is specific to F5 subprocesses
+and does not change other apps or fine-tuning hyperparameters.
+
+To reproduce the real WAV, mel-spectrogram and two-worker smoke test
+*without starting training*, run:
+
+~~~sh
+cd /storage5/dev/phonelink
+PYTHONPATH=/storage5/dev/f5-tts-phonelink/src:$PWD \
+HSA_OVERRIDE_GFX_VERSION=10.3.0 \
+.f5-venv/bin/python scripts/f5_train_compat.py \
+  --smoke-dataset pl_8c9d917177144b6c
+~~~
+
+Successful sample and worker reads do not by themselves prove one full epoch
+fits GPU memory or produces a valid checkpoint. Review the private
+finetune.log after a controlled retry.
+
 ### Quality limitations
 
 A roughly 6–7-minute personal speech sample is short for full fine-tuning
