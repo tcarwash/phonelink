@@ -1,0 +1,410 @@
+[
+  {
+    "id": "warm-up-01",
+    "category": "Warm-up",
+    "text": "Hello there. This is {CALLSIGN}, testing a new digital voice system.",
+    "kind": "read"
+  },
+  {
+    "id": "warm-up-02",
+    "category": "Warm-up",
+    "text": "The weather here is a little unpredictable today.",
+    "kind": "read"
+  },
+  {
+    "id": "warm-up-03",
+    "category": "Warm-up",
+    "text": "I'm trying to sound natural, just talking normally into the microphone.",
+    "kind": "read"
+  },
+  {
+    "id": "warm-up-04",
+    "category": "Warm-up",
+    "text": "That's a great question. Let me think about it for a moment.",
+    "kind": "read"
+  },
+  {
+    "id": "warm-up-05",
+    "category": "Warm-up",
+    "text": "One more time, with a calm, conversational voice.",
+    "kind": "read"
+  },
+  {
+    "id": "warm-up-06",
+    "category": "Warm-up",
+    "text": "Thanks for the contact, and have a good evening.",
+    "kind": "read"
+  },
+  {
+    "id": "radio-phrases-01",
+    "category": "Radio phrases",
+    "text": "CQ CQ, this is {CALLSIGN}, calling CQ and standing by.",
+    "kind": "read"
+  },
+  {
+    "id": "radio-phrases-02",
+    "category": "Radio phrases",
+    "text": "{CALLSIGN}, your signal is five by seven with some fading.",
+    "kind": "read"
+  },
+  {
+    "id": "radio-phrases-03",
+    "category": "Radio phrases",
+    "text": "Could you repeat your callsign? The last two letters were lost.",
+    "kind": "read"
+  },
+  {
+    "id": "radio-phrases-04",
+    "category": "Radio phrases",
+    "text": "Let's move up five kilohertz and try that again.",
+    "kind": "read"
+  },
+  {
+    "id": "radio-phrases-05",
+    "category": "Radio phrases",
+    "text": "I'm operating portable with about ten watts into a wire antenna.",
+    "kind": "read"
+  },
+  {
+    "id": "radio-phrases-06",
+    "category": "Radio phrases",
+    "text": "Roger, I copied your location and the signal report.",
+    "kind": "read"
+  },
+  {
+    "id": "radio-phrases-07",
+    "category": "Radio phrases",
+    "text": "There's some static and interference, but I can still copy you.",
+    "kind": "read"
+  },
+  {
+    "id": "radio-phrases-08",
+    "category": "Radio phrases",
+    "text": "Seventy three, and good DX. This is {CALLSIGN} clear.",
+    "kind": "read"
+  },
+  {
+    "id": "numbers-precision-01",
+    "category": "Numbers & precision",
+    "text": "Zero one two three four five six seven eight nine.",
+    "kind": "read"
+  },
+  {
+    "id": "numbers-precision-02",
+    "category": "Numbers & precision",
+    "text": "One hundred, one thousand, one million, and just one.",
+    "kind": "read"
+  },
+  {
+    "id": "numbers-precision-03",
+    "category": "Numbers & precision",
+    "text": "Fourteen point two seven five megahertz.",
+    "kind": "read"
+  },
+  {
+    "id": "numbers-precision-04",
+    "category": "Numbers & precision",
+    "text": "Three point five seven three, seven point zero seven four.",
+    "kind": "read"
+  },
+  {
+    "id": "numbers-precision-05",
+    "category": "Numbers & precision",
+    "text": "Battery voltage is forty-eight point six volts.",
+    "kind": "read"
+  },
+  {
+    "id": "numbers-precision-06",
+    "category": "Numbers & precision",
+    "text": "My grid square is Charlie November eight five.",
+    "kind": "read"
+  },
+  {
+    "id": "numbers-precision-07",
+    "category": "Numbers & precision",
+    "text": "It's nineteen twenty-three UTC, November twenty-sixth.",
+    "kind": "read"
+  },
+  {
+    "id": "numbers-precision-08",
+    "category": "Numbers & precision",
+    "text": "I heard K7ABC, W1AW, and {CALLSIGN}.",
+    "kind": "read"
+  },
+  {
+    "id": "phonetics-consonants-01",
+    "category": "Phonetics & consonants",
+    "text": "Alpha Bravo Charlie Delta Echo Foxtrot Golf.",
+    "kind": "read"
+  },
+  {
+    "id": "phonetics-consonants-02",
+    "category": "Phonetics & consonants",
+    "text": "Hotel India Juliett Kilo Lima Mike November.",
+    "kind": "read"
+  },
+  {
+    "id": "phonetics-consonants-03",
+    "category": "Phonetics & consonants",
+    "text": "Oscar Papa Quebec Romeo Sierra Tango Uniform.",
+    "kind": "read"
+  },
+  {
+    "id": "phonetics-consonants-04",
+    "category": "Phonetics & consonants",
+    "text": "Victor Whiskey X-ray Yankee Zulu.",
+    "kind": "read"
+  },
+  {
+    "id": "phonetics-consonants-05",
+    "category": "Phonetics & consonants",
+    "text": "Peter picked a peck of pickled peppers.",
+    "kind": "read"
+  },
+  {
+    "id": "phonetics-consonants-06",
+    "category": "Phonetics & consonants",
+    "text": "The thin thief thought about three things.",
+    "kind": "read"
+  },
+  {
+    "id": "phonetics-consonants-07",
+    "category": "Phonetics & consonants",
+    "text": "She sells sea shells beside the seashore.",
+    "kind": "read"
+  },
+  {
+    "id": "phonetics-consonants-08",
+    "category": "Phonetics & consonants",
+    "text": "Bet, bed, pet, pad, bad, bat, vat, fat.",
+    "kind": "read"
+  },
+  {
+    "id": "vowels-resonance-01",
+    "category": "Vowels & resonance",
+    "text": "Beat, bit, bet, bat, bought, boot, but.",
+    "kind": "read"
+  },
+  {
+    "id": "vowels-resonance-02",
+    "category": "Vowels & resonance",
+    "text": "Feel, fill, fell, fall, full, fool.",
+    "kind": "read"
+  },
+  {
+    "id": "vowels-resonance-03",
+    "category": "Vowels & resonance",
+    "text": "Seat, sit, set, sat, soot, suit.",
+    "kind": "read"
+  },
+  {
+    "id": "vowels-resonance-04",
+    "category": "Vowels & resonance",
+    "text": "Ah, eh, ee, oh, oo.",
+    "kind": "read"
+  },
+  {
+    "id": "vowels-resonance-05",
+    "category": "Vowels & resonance",
+    "text": "May, my, mow, moo, me.",
+    "kind": "read"
+  },
+  {
+    "id": "vowels-resonance-06",
+    "category": "Vowels & resonance",
+    "text": "The early bird heard a word before sunrise.",
+    "kind": "read"
+  },
+  {
+    "id": "rhythm-intonation-01",
+    "category": "Rhythm & intonation",
+    "text": "You're coming back tomorrow?",
+    "kind": "read"
+  },
+  {
+    "id": "rhythm-intonation-02",
+    "category": "Rhythm & intonation",
+    "text": "You're coming back tomorrow!",
+    "kind": "read"
+  },
+  {
+    "id": "rhythm-intonation-03",
+    "category": "Rhythm & intonation",
+    "text": "You're coming back tomorrow.",
+    "kind": "read"
+  },
+  {
+    "id": "rhythm-intonation-04",
+    "category": "Rhythm & intonation",
+    "text": "I said GREEN, not BLUE.",
+    "kind": "read"
+  },
+  {
+    "id": "rhythm-intonation-05",
+    "category": "Rhythm & intonation",
+    "text": "I said green, NOT blue.",
+    "kind": "read"
+  },
+  {
+    "id": "rhythm-intonation-06",
+    "category": "Rhythm & intonation",
+    "text": "I really, really hope the signal improves tonight.",
+    "kind": "read"
+  },
+  {
+    "id": "rhythm-intonation-07",
+    "category": "Rhythm & intonation",
+    "text": "Well, maybe. I suppose we could try another band.",
+    "kind": "read"
+  },
+  {
+    "id": "fillers-speech-texture-01",
+    "category": "Fillers & speech texture",
+    "text": "Uh, let me check the frequency first.",
+    "kind": "read"
+  },
+  {
+    "id": "fillers-speech-texture-02",
+    "category": "Fillers & speech texture",
+    "text": "Um, that's... that's not quite what I meant.",
+    "kind": "read"
+  },
+  {
+    "id": "fillers-speech-texture-03",
+    "category": "Fillers & speech texture",
+    "text": "Hmm. I don't know, maybe we should try again.",
+    "kind": "read"
+  },
+  {
+    "id": "fillers-speech-texture-04",
+    "category": "Fillers & speech texture",
+    "text": "Well, uh, you know, I was thinking about that.",
+    "kind": "read"
+  },
+  {
+    "id": "fillers-speech-texture-05",
+    "category": "Fillers & speech texture",
+    "text": "Ahh, okay, now I hear you.",
+    "kind": "read"
+  },
+  {
+    "id": "fillers-speech-texture-06",
+    "category": "Fillers & speech texture",
+    "text": "Yeah, yeah, right, exactly.",
+    "kind": "read"
+  },
+  {
+    "id": "fillers-speech-texture-07",
+    "category": "Fillers & speech texture",
+    "text": "Oops! I forgot to switch the antenna.",
+    "kind": "read"
+  },
+  {
+    "id": "expression-emotion-01",
+    "category": "Expression & emotion",
+    "text": "That's fantastic news!",
+    "kind": "read"
+  },
+  {
+    "id": "expression-emotion-02",
+    "category": "Expression & emotion",
+    "text": "Oh no, that sounds frustrating.",
+    "kind": "read"
+  },
+  {
+    "id": "expression-emotion-03",
+    "category": "Expression & emotion",
+    "text": "I am genuinely surprised that worked.",
+    "kind": "read"
+  },
+  {
+    "id": "expression-emotion-04",
+    "category": "Expression & emotion",
+    "text": "Wait, wait, wait, did you say fifteen or fifty?",
+    "kind": "read"
+  },
+  {
+    "id": "expression-emotion-05",
+    "category": "Expression & emotion",
+    "text": "That's a relief. The signal is back.",
+    "kind": "read"
+  },
+  {
+    "id": "expression-emotion-06",
+    "category": "Expression & emotion",
+    "text": "Ha ha, well that was unexpected!",
+    "kind": "read"
+  },
+  {
+    "id": "natural-speech-01",
+    "category": "Natural speech",
+    "text": "Describe your radio setup in your own words, for about ten seconds.",
+    "kind": "spontaneous"
+  },
+  {
+    "id": "natural-speech-02",
+    "category": "Natural speech",
+    "text": "Talk naturally about today's weather, with your normal pace and pauses.",
+    "kind": "spontaneous"
+  },
+  {
+    "id": "natural-speech-03",
+    "category": "Natural speech",
+    "text": "Explain something you enjoy about amateur radio, without reading a script.",
+    "kind": "spontaneous"
+  },
+  {
+    "id": "natural-speech-04",
+    "category": "Natural speech",
+    "text": "Recall a memorable contact; pauses and fillers are completely fine.",
+    "kind": "spontaneous"
+  },
+  {
+    "id": "natural-speech-05",
+    "category": "Natural speech",
+    "text": "Describe what you're hearing on the band right now.",
+    "kind": "spontaneous"
+  },
+  {
+    "id": "natural-speech-06",
+    "category": "Natural speech",
+    "text": "Tell a short story about fixing a piece of equipment.",
+    "kind": "spontaneous"
+  },
+  {
+    "id": "accent-style-01",
+    "category": "Accent & style",
+    "text": "Read this sentence naturally in your usual accent: The rain in Spain stays mainly in the plain.",
+    "kind": "read"
+  },
+  {
+    "id": "accent-style-02",
+    "category": "Accent & style",
+    "text": "Read this in your normal accent: I parked the car near the harbor.",
+    "kind": "read"
+  },
+  {
+    "id": "accent-style-03",
+    "category": "Accent & style",
+    "text": "Use your everyday speaking style: Would you mind opening the window?",
+    "kind": "read"
+  },
+  {
+    "id": "accent-style-04",
+    "category": "Accent & style",
+    "text": "Read as if speaking quietly to a friend: I think we found the issue.",
+    "kind": "read"
+  },
+  {
+    "id": "accent-style-05",
+    "category": "Accent & style",
+    "text": "Read with emphasis and excitement: I finally made the contact!",
+    "kind": "read"
+  },
+  {
+    "id": "accent-style-06",
+    "category": "Accent & style",
+    "text": "Read slowly and clearly: My microphone is picking up some noise.",
+    "kind": "read"
+  }
+]

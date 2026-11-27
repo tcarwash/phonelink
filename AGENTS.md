@@ -6,6 +6,18 @@ the Flux firmware repo or RFSim repo.
 Goal: develop reproducible, extremely low bitrate reconstructed speech for
 HF/VHF/UHF, with eventual standalone K6 receiver and transmitter support.
 
+## Guided speech collection and identity separation
+
+- A standalone local web workbench runs via `python -m phonelink.workbench`.
+  Workbench recordings stay inside `./datasets/` and never enter Git.
+- Capture source PCM WAV before 16k/8k downsampling; use explicit opt-in
+  speaker permission, train/validation separation, and quality measurements.
+- Never put callsign, profile ID, or speaker embedding in acoustic vocoder
+  tokens. Data2G broadcast/session metadata can carry the callsign; optional
+  PC voice-pack lookup is out of band, with independent identity verification.
+- Future Phonelink PC app uses Data2G named KISS group `PHONELINK` through
+  default local command/KISS interfaces; leave upstream Data2G unchanged.
+
 ## Responsibilities
 
 - Put code, protocol definitions, tests, and experiment outputs here.

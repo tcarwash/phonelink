@@ -1,0 +1,391 @@
+"use strict";
+const byId = (id) => document.getElementById(id);
+const state = {
+  session: null, selected: null, category: "all", capture: null,
+  previewBlob: null, previewUrl: null, processing: false
+};
+
+function setStatus(text, type="normal") {
+  const el = byId("statusMessage");
+  el.textContent = text;
+  el.className = "status-message " + (type === "normal" ? "" : type);
+}
+async function api(path, options={}) {
+  const res = await fetch(path, {cache:"no-store", ...options});
+  let data;
+  try { data = await res.json(); }
+  catch { throw new Error("Unexpected server response (" + res.status + ")"); }
+  if (!res.ok) throw new Error(data.error || "Request failed ("+res.status+")");
+  return data;
+}
+function text(el, content) { byId(el).textContent = String(content); }
+function error(ex) { console.error(ex); setStatus(ex.message || String(ex), "error"); }
+function show(id, yes) { byId(id).classList.toggle("hidden", !yes); }
+function callFromForm() { return byId("callsign").value.trim().toUpperCase(); }
+function seconds(s) { return Number(s).toFixed(1) + " s"; }
+function isBusy() { return Boolean(state.capture || state.processing); }
+
+function clearPreview() {
+  state.previewBlob = null;
+  if (state.previewUrl) URL.revokeObjectURL(state.previewUrl);
+  state.previewUrl = null;
+  byId("previewAudio").removeAttribute("src");
+  byId("previewAudio").load();
+  show("previewPanel", false);
+}
+function promptCompleteIds() {
+  if (!state.session) return new Set();
+  return new Set(state.session.recordings
+    .filter((r) => r.status === "keep").map((r) => r.prompt_id));
+}
+function visiblePrompts() {
+  if (!state.session) return [];
+  return state.session.prompts.filter(p => state.category === "all" || p.category === state.category);
+}
+function selectPrompt(promptId) {
+  if (isBusy()) {
+    setStatus("Finish or stop the current recording before switching prompts.", "error");
+    return;
+  }
+  const p = state.session.prompts.find(x => x.id === promptId);
+  if (!p) return;
+  state.selected = p.id;
+  clearPreview();
+  text("promptText", p.text);
+  text("promptCategory", p.category.toUpperCase());
+  text("promptKind", p.kind === "spontaneous" ? "SPEAK FREELY" : "READ ALOUD");
+  text("promptHint", p.kind === "spontaneous"
+    ? "Use your own words. Hesitations, pauses and your usual accent are all welcome."
+    : "Read naturally—not too slowly and not like a synthetic voice. Pauses and fillers are fine.");
+  const list = visiblePrompts();
+  const i = list.findIndex(x => x.id === p.id);
+  text("promptPosition", i >= 0 ? (i+1)+" of "+list.length : "Selected prompt");
+  text("durationText", "0.0 s");
+  byId("levelFill").style.width = "0%";
+  text("levelText", "Ready");
+  renderPromptList();
+  renderTakes();
+  setStatus("Ready to record. Browser microphone permission is requested when you press Record.");
+}
+function movePrompt(step) {
+  const list = visiblePrompts();
+  if (!list.length) return;
+  let at = list.findIndex(x => x.id === state.selected);
+  if (at < 0) at = 0;
+  at = (at + step + list.length) % list.length;
+  selectPrompt(list[at].id);
+}
+function renderPromptList() {
+  const list = byId("promptList");
+  list.replaceChildren();
+  const done = promptCompleteIds();
+  for (const p of visiblePrompts()) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "prompt-item" + (p.id === state.selected ? " selected" : "") +
+      (done.has(p.id) ? " completed" : "");
+    const meta = document.createElement("span");
+    meta.className = "item-meta";
+    meta.textContent = (done.has(p.id) ? "✓ SAVED • " : "") + p.category;
+    const summary = document.createElement("span");
+    summary.textContent = p.text;
+    button.append(meta, summary);
+    button.addEventListener("click", () => selectPrompt(p.id));
+    list.append(button);
+  }
+  text("promptTotal", visiblePrompts().length + " prompts");
+}
+function renderTakes() {
+  const list = byId("takesList");
+  list.replaceChildren();
+  const takes = (state.session?.recordings || [])
+    .filter(r => r.prompt_id === state.selected).reverse();
+  text("savedCount", takes.length + " take" + (takes.length === 1 ? "" : "s"));
+  if (!takes.length) {
+    const p = document.createElement("p");
+    p.className = "empty";
+    p.textContent = "No takes yet. Record one above.";
+    list.append(p);
+    return;
+  }
+  for (const r of takes) {
+    const wrap = document.createElement("div");
+    wrap.className = "take";
+    const meta = document.createElement("div");
+    meta.className = "take-meta";
+    const status = r.status === "keep" ? "✓ Keep" : "× Rejected";
+    const clip = r.clip_fraction > 0.001 ? " • ⚠ Possible clipping" : "";
+    meta.textContent = status + " • " + seconds(r.duration_seconds) +
+      " • " + r.sample_rate + " Hz • peak " + r.peak_dbfs + " dBFS" + clip;
+    const audio = document.createElement("audio");
+    audio.controls = true;
+    audio.preload = "none";
+    audio.src = "/api/recordings/" + r.id + "/audio?variant=source";
+    const actions = document.createElement("div");
+    actions.className = "take-actions";
+    const keep = document.createElement("button");
+    keep.className = "secondary keep";
+    keep.textContent = "Keep";
+    keep.disabled = r.status === "keep";
+    keep.addEventListener("click", () => review(r.id, "keep"));
+    const reject = document.createElement("button");
+    reject.className = "secondary reject";
+    reject.textContent = "Reject";
+    reject.disabled = r.status === "reject";
+    reject.addEventListener("click", () => review(r.id, "reject"));
+    const del = document.createElement("button");
+    del.className = "secondary delete";
+    del.textContent = "Delete permanently";
+    del.addEventListener("click", () => deleteTake(r.id));
+    actions.append(keep, reject, del);
+    wrap.append(meta, audio, actions);
+    if (r.notes) {
+      const n = document.createElement("div");
+      n.className = "take-meta";
+      n.textContent = r.notes;
+      wrap.append(n);
+    }
+    list.append(wrap);
+  }
+}
+function renderProgress() {
+  if (!state.session) return;
+  const done = promptCompleteIds().size;
+  const total = state.session.prompts.length;
+  const kept = state.session.recordings.filter(r=>r.status==="keep").length;
+  text("progressCount", done + " / " + total + " prompts");
+  text("takeCount", kept + " kept take" + (kept === 1 ? "" : "s") +
+    " • " + state.session.recordings.length + " total");
+  byId("progressFill").style.width = (100*done/total).toFixed(1)+"%";
+}
+function renderSession() {
+  if (!state.session) return;
+  const sess = state.session;
+  show("setup", false); show("studio", true);
+  text("activeCall", sess.callsign);
+  text("sessionCreated", "Created " + new Date(sess.created_utc).toLocaleString() + " • locally stored");
+  byId("exportZip").href = "/api/session/"+sess.id+"/export";
+  const select = byId("categoryFilter");
+  const categories = Array.from(new Set(sess.prompts.map(p=>p.category)));
+  select.replaceChildren(new Option("All prompts", "all"),
+    ...categories.map(c=>new Option(c,c)));
+  state.category = "all";
+  select.value = "all";
+  const first = sess.prompts.find(p => !sess.recordings.some(r =>
+    r.prompt_id===p.id && r.status==="keep")) || sess.prompts[0];
+  selectPrompt(first.id);
+  renderProgress();
+  sessionStorage.setItem("phonelink-session-id", sess.id);
+}
+async function loadSession(id) {
+  if (isBusy()) return;
+  try {
+    state.session = await api("/api/session/"+id);
+    renderSession();
+  } catch(e) {
+    sessionStorage.removeItem("phonelink-session-id");
+    error(e);
+  }
+}
+async function newSession() {
+  const call = callFromForm();
+  if (!byId("consent").checked) {
+    alert("Please confirm the speaker is authorizing the recording.");
+    return;
+  }
+  try {
+    const sess = await api("/api/sessions", {
+      method:"POST", headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({callsign:call, consent:true, notes:byId("sessionNotes").value.trim()})
+    });
+    state.session = sess;
+    renderSession();
+  } catch(e) {
+    alert(e.message);
+  }
+}
+async function findSessions() {
+  const call = callFromForm();
+  try {
+    const sessions = await api("/api/sessions?callsign="+encodeURIComponent(call));
+    const list = byId("recentSessions");
+    list.replaceChildren();
+    if (!sessions.length) {
+      list.textContent = "No previous local sessions found for this callsign.";
+      return;
+    }
+    for (const s of sessions) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.textContent = "Resume " + new Date(s.created_utc).toLocaleString() +
+        " • " + s.takes + " takes (" + (s.kept || 0) + " kept)";
+      b.addEventListener("click", () => loadSession(s.id));
+      list.append(b);
+    }
+  } catch(e) {
+    byId("recentSessions").textContent = e.message;
+  }
+}
+function drawLevel(chunk, rate, totalSamples) {
+  let sum=0, peak=0;
+  for (let i=0;i<chunk.length;i++) {
+    const x = Math.abs(chunk[i]);
+    sum += x*x;
+    if (x > peak) peak = x;
+  }
+  const rms = Math.sqrt(sum/chunk.length);
+  const db = 20*Math.log10(Math.max(rms,1e-5));
+  const scaled = Math.min(100,Math.max(0,(db+55)*2));
+  byId("levelFill").style.width = scaled+"%";
+  text("levelText", Math.round(db) + " dBFS" + (peak>=.98 ? " • CLIPPING" : ""));
+  text("durationText", seconds(totalSamples/rate));
+}
+async function beginRecording() {
+  if (isBusy() || !state.session) return;
+  if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia ||
+      !window.AudioWorkletNode) {
+    setStatus("Microphone recording requires a supported browser on localhost or HTTPS.", "error");
+    return;
+  }
+  clearPreview();
+  let stream, context;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({audio:{
+      channelCount:1, echoCancellation:false, noiseSuppression:false,
+      autoGainControl:false
+    }});
+    context = new AudioContext({latencyHint:"interactive"});
+    await context.audioWorklet.addModule("/assets/recorder-worklet.js");
+    const source = context.createMediaStreamSource(stream);
+    const node = new AudioWorkletNode(context, "phonelink-recorder");
+    const recording = {stream, context, source, node, chunks:[], total:0,
+                       rate:context.sampleRate, stopping:false};
+    state.capture = recording;
+    node.port.onmessage = (event) => {
+      if (!state.capture || state.capture !== recording || event.data.type!=="audio") return;
+      const chunk = event.data.samples;
+      recording.chunks.push(chunk);
+      recording.total += chunk.length;
+      drawLevel(chunk,recording.rate,recording.total);
+      if (recording.total / recording.rate >= 30 && !recording.stopping) {
+        recording.stopping = true;
+        stopRecording();
+      }
+    };
+    source.connect(node);
+    node.connect(context.destination); // worklet always writes silence: no feedback
+    await context.resume();
+    show("recordButton",false);show("stopButton",true);
+    setStatus("Recording… Speak naturally. Stop when finished (30-second maximum).");
+    byId("stopButton").classList.add("recording-active");
+  } catch(e) {
+    if (stream) stream.getTracks().forEach(t=>t.stop());
+    if (context) await context.close().catch(()=>{});
+    state.capture = null;
+    error(new Error("Unable to start microphone: "+(e.message||e)));
+  }
+}
+function encodeWav(chunks, count, rate) {
+  const buffer = new ArrayBuffer(44 + count*2);
+  const data = new DataView(buffer);
+  const ascii = (offset,str) => {for(let i=0;i<str.length;i++)data.setUint8(offset+i,str.charCodeAt(i));};
+  ascii(0,"RIFF");data.setUint32(4,36+count*2,true);ascii(8,"WAVE");
+  ascii(12,"fmt ");data.setUint32(16,16,true);data.setUint16(20,1,true);
+  data.setUint16(22,1,true);data.setUint32(24,rate,true);
+  data.setUint32(28,rate*2,true);data.setUint16(32,2,true);data.setUint16(34,16,true);
+  ascii(36,"data");data.setUint32(40,count*2,true);
+  let offset=44;
+  for(const chunk of chunks) for (let i=0;i<chunk.length;i++) {
+    const x = Math.max(-1, Math.min(1, chunk[i]));
+    data.setInt16(offset, x<0 ? Math.round(x*32768) : Math.round(x*32767), true);
+    offset+=2;
+  }
+  return new Blob([buffer], {type:"audio/wav"});
+}
+async function stopRecording() {
+  const c = state.capture;
+  if (!c) return;
+  c.node.port.postMessage({action:"stop"});
+  c.stream.getTracks().forEach(t=>t.stop());
+  try { c.source.disconnect();c.node.disconnect();await c.context.close(); }
+  catch(e) { console.warn("AudioContext closed with warning",e); }
+  state.capture = null;
+  byId("stopButton").classList.remove("recording-active");
+  show("recordButton",true);show("stopButton",false);
+  if (c.total < c.rate*.3) {
+    setStatus("Recording was too short. Please record at least 0.3 seconds.","error");
+    return;
+  }
+  const blob = encodeWav(c.chunks,c.total,c.rate);
+  state.previewBlob=blob;
+  state.previewUrl=URL.createObjectURL(blob);
+  byId("previewAudio").src=state.previewUrl;
+  show("previewPanel",true);
+  setStatus(seconds(c.total/c.rate)+" captured. Listen, then save or discard.");
+}
+async function saveTake() {
+  if (!state.previewBlob || !state.session || !state.selected || state.processing) return;
+  state.processing=true;byId("saveTake").disabled=true;
+  const label=byId("takeNotes").value.trim();
+  try {
+    const path="/api/session/"+state.session.id+"/recordings?prompt_id="+
+      encodeURIComponent(state.selected)+"&notes="+encodeURIComponent(label);
+    await api(path,{method:"POST",headers:{"Content-Type":"audio/wav"},body:state.previewBlob});
+    const prompt = state.selected;
+    state.session = await api("/api/session/"+state.session.id);
+    clearPreview();
+    byId("takeNotes").value="";
+    renderTakes();renderPromptList();renderProgress();
+    setStatus("Saved lossless recording, with 16 kHz and 8 kHz training copies.", "success");
+  } catch(e) { error(e); }
+  finally { state.processing=false;byId("saveTake").disabled=false; }
+}
+async function review(rid,status) {
+  try {
+    await api("/api/recordings/"+rid+"/review",{
+      method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({status})
+    });
+    state.session=await api("/api/session/"+state.session.id);
+    renderTakes();renderPromptList();renderProgress();
+    setStatus("Take marked "+status+".");
+  } catch(e){error(e);}
+}
+async function deleteTake(rid) {
+  if (!confirm("Permanently delete this recorded take and all three WAV files?")) return;
+  try {
+    await api("/api/recordings/"+rid,{method:"DELETE"});
+    state.session=await api("/api/session/"+state.session.id);
+    renderTakes();renderPromptList();renderProgress();
+    setStatus("Recording permanently deleted.");
+  } catch(e){error(e);}
+}
+function changeSession() {
+  if (isBusy()) {setStatus("Stop recording before changing sessions.","error");return;}
+  clearPreview();state.session=null;state.selected=null;
+  sessionStorage.removeItem("phonelink-session-id");
+  show("setup",true);show("studio",false);
+}
+byId("createSession").addEventListener("click",newSession);
+byId("findSessions").addEventListener("click",findSessions);
+byId("recordButton").addEventListener("click",beginRecording);
+byId("stopButton").addEventListener("click",stopRecording);
+byId("saveTake").addEventListener("click",saveTake);
+byId("discardTake").addEventListener("click",()=>{
+  clearPreview();setStatus("Preview discarded; nothing was uploaded.");
+});
+byId("categoryFilter").addEventListener("change",(e)=>{
+  if(isBusy()) {e.target.value=state.category;return;}
+  state.category=e.target.value;
+  const list=visiblePrompts();
+  if(list.length) selectPrompt(list[0].id);
+  else renderPromptList();
+});
+byId("nextPrompt").addEventListener("click",()=>movePrompt(1));
+byId("previousPrompt").addEventListener("click",()=>movePrompt(-1));
+byId("changeSession").addEventListener("click",changeSession);
+byId("callsign").addEventListener("input",(e)=>{
+  e.target.value=e.target.value.toUpperCase();
+});
+const cached=sessionStorage.getItem("phonelink-session-id");
+if(cached && /^[0-9a-f]{32}$/.test(cached)) loadSession(cached);

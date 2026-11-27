@@ -13,7 +13,7 @@ jobs:
       - name: Install eSpeak-NG, Clang, and Python dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libespeak-ng1 espeak-ng-data clang llvm
+          sudo apt-get install -y libespeak-ng1 espeak-ng-data clang llvm ffmpeg
           python -m pip install -e '.[test,sim,emu]'
       - name: Unit and native C equivalence
         run: python -m pytest -q

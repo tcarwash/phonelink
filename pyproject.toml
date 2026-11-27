@@ -19,12 +19,13 @@ emu = ["unicorn>=2.1,<3"]
 
 [project.scripts]
 phonelink = "phonelink.cli:main"
+phonelink-workbench = "phonelink.workbench:main"
 
 [tool.setuptools]
 packages = ["phonelink"]
 
 [tool.setuptools.package-data]
-phonelink = ["data/*.json"]
+phonelink = ["data/*.json", "web/*.html", "web/*.js", "web/*.css"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

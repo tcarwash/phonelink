@@ -8,16 +8,23 @@ Proposed architecture, **not yet genuine voice cloning**.
 mic audio -> [acoustic-content tokenizer] -> (content tokens, time/f0/energy)
                                               | HF data link
                                               v
-PC receiver -- cache/resolve speaker-profile-ID + optionally download
+Radio transport (Data2G session header / KISS FROM callsign, not vocoder)
+            -> identify sender by CALLSIGN
+                      |
+PC receiver -> callsign-keyed opt-in voice registry/cache (off-band)
             -> speaker-conditioned renderer -> reconstructed speech
 
 K6 receiver -> embedded generic LPC/formant renderer
             (no voice-pack download, small fixed codebook only)
 ```
 
-The over-the-air signal should contain *no voice model weights*. It can carry
-a short, versioned opaque profile reference in a session establishment packet,
-then only compact content/prosody tokens during ordinary transmissions.
+**No callsign, voice profile ID, speaker embedding, or voice model weights
+inside the vocoder bitstream.** Radio/session-layer callsign identification
+(e.g. Data2G's `BCAST OPEN PHONELINK FROM <call>`) provides a lookup key.
+A PC can optionally fetch a user-approved, signed voice profile *out of band*
+via its own secure network connection. The K6 simply renders a generic voice.
+Caller identity is metadata rather than the acoustic payload, and a claimed
+callsign is not proof of the sender's identity.
 
 **This requires disentanglement:** an LPC/spectral token stream inherently
 contains voice identity and channel artifacts. Swapping a voice profile on

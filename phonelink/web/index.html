@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Phonelink · Voice training workbench</title>
+  <link rel="stylesheet" href="/assets/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><span class="brand-symbol">◉</span> PHONELINK <span class="brand-subtitle">Speech lab</span></div>
+    <div class="topstatus"><span class="dot"></span> LOCAL • PRIVATE • NO RF</div>
+  </header>
+  <main class="shell">
+    <section id="setup" class="setup-card">
+      <div class="eyebrow">DATASET COLLECTION / 01</div>
+      <h1>Your voice, captured naturally.</h1>
+      <p>Read a few prompts, speak in your normal accent, and include the pauses and little "uh"s you would use on air. Every take stays on this computer until you export it.</p>
+      <div class="field-row">
+        <label class="field"><span>Speaker callsign</span><input id="callsign" placeholder="e.g. AG7SU" autocapitalize="characters" autocomplete="off" spellcheck="false" maxlength="24"></label>
+        <label class="field"><span>Session note (optional)</span><input id="sessionNotes" placeholder="Mic, room, or radio setup" maxlength="500"></label>
+      </div>
+      <label class="consent"><input id="consent" type="checkbox"> <span>I am the speaker, or I have explicit permission to record this voice for training and testing.</span></label>
+      <div class="action-row">
+        <button id="createSession" class="primary">Start recording session <span aria-hidden="true">→</span></button>
+        <button id="findSessions" class="secondary">Find previous sessions</button>
+      </div>
+      <div id="recentSessions" class="recent"></div>
+      <div class="privacy">Audio is stored locally as original lossless WAV, plus 16 kHz and 8 kHz mono training copies. Speaker identity is session metadata, never a vocoder token.</div>
+    </section>
+
+    <section id="studio" class="studio hidden" aria-label="Recording studio">
+      <div class="studio-head">
+        <div>
+          <div class="eyebrow">VOICE DATASET / ACTIVE SESSION</div>
+          <h1><span id="activeCall">—</span> <span class="muted-small">training workbench</span></h1>
+          <div class="metadata" id="sessionCreated"></div>
+        </div>
+        <div class="studio-actions">
+          <a id="exportZip" class="secondary linkbutton" href="#">Export dataset .zip</a>
+          <button id="changeSession" class="secondary">Change session</button>
+        </div>
+      </div>
+      <div class="progress-area">
+        <div class="progress-head"><strong id="progressCount">0 / 0 prompts</strong><span id="takeCount">0 takes saved</span></div>
+        <div class="progress-track"><div id="progressFill"></div></div>
+      </div>
+      <div class="columns">
+        <aside class="prompt-sidebar">
+          <div class="sidebar-header"><h2>Prompt library</h2><span id="promptTotal"></span></div>
+          <label class="field"><span>Category</span><select id="categoryFilter"><option value="all">All prompts</option></select></label>
+          <div id="promptList" class="prompt-list" aria-label="Select a prompt"></div>
+        </aside>
+        <div class="workspace">
+          <div class="prompt-card">
+            <div class="prompt-toolbar">
+              <div><span class="eyebrow" id="promptCategory">—</span><span id="promptKind" class="kind"></span></div>
+              <span id="promptPosition" class="muted-small"></span>
+            </div>
+            <p id="promptText" class="prompt-text"></p>
+            <p class="hint" id="promptHint">Use your normal voice. This is not a speaking exam.</p>
+            <div class="prompt-actions">
+              <button id="previousPrompt" class="secondary">← Previous</button>
+              <button id="nextPrompt" class="secondary">Skip / Next →</button>
+            </div>
+          </div>
+          <div class="recorder-card">
+            <div class="recorder-title"><h2>Microphone recording</h2><span class="muted-small">Uncompressed PCM WAV</span></div>
+            <div class="mic-status">
+              <div><span class="eyebrow">INPUT LEVEL</span><div class="meter"><div id="levelFill"></div></div></div>
+              <div class="meter-info"><span id="levelText">Ready</span><span id="durationText">0.0 s</span></div>
+            </div>
+            <div class="recorder-actions">
+              <button id="recordButton" class="record-button"><span class="record-dot"></span> Record take</button>
+              <button id="stopButton" class="stop-button hidden">■ Stop recording</button>
+            </div>
+            <div id="previewPanel" class="preview-panel hidden">
+              <div class="eyebrow">REVIEW BEFORE SAVING</div>
+              <audio id="previewAudio" controls preload="metadata"></audio>
+              <label class="field"><span>Take notes (optional)</span><input id="takeNotes" maxlength="500" placeholder="Quietly spoken, background noise, etc."></label>
+              <div class="action-row">
+                <button id="saveTake" class="primary">Save this take</button>
+                <button id="discardTake" class="secondary">Discard</button>
+              </div>
+            </div>
+            <p id="statusMessage" class="status-message" aria-live="polite">Press Record and allow microphone access in your browser. Echo cancellation and automatic gain control are requested off.</p>
+          </div>
+          <div class="takes-card">
+            <div class="recorder-title"><h2>Saved takes for this prompt</h2><span id="savedCount" class="muted-small"></span></div>
+            <div id="takesList" class="takes-list"><p class="empty">No takes yet. Record one above.</p></div>
+          </div>
+        </div>
+      </div>
+      <div class="footer-note">For reproducible research, keep your microphone placement consistent across a session. You can mark takes rejected or permanently delete them. An export includes all remaining takes and their review status.</div>
+    </section>
+  </main>
+  <script src="/assets/app.js" defer></script>
+</body>
+</html>

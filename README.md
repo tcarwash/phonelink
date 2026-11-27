@@ -115,6 +115,41 @@ The decoder is in `k6/phonelink_codec.c` (source-only, independently portable).
 No flashing or access to the physical radio happens, and it does not alter
 Flux or Sotto. See `docs/k6-architecture.md`.
 
+## Guided voice-training workbench
+
+A standalone browser microphone collection tool is available locally:
+
+~~~sh
+cd /storage5/dev/phonelink
+./scripts/run_workbench.sh
+# Open http://127.0.0.1:5087 on this workstation
+~~~
+
+It gives 68 categorized reading and natural-speech prompts, records lossless
+mono PCM WAV from the browser, previews each take, saves 16k/8k training copies,
+and supports keep/reject, retakes, deletion, session resume and ZIP export with
+labels and quality metrics. Explicit speaker consent is required.
+
+Raw recordings are private and stay under ./datasets/ (gitignored); they are
+**not** uploaded to GitHub, Data2G, any model API, or other outside service.
+The server binds only to localhost. To access from another computer, use an
+SSH port-forward to localhost:5087 rather than exposing a microphone database.
+
+See [workbench guide](docs/training-workbench.md). No voice model is trained
+automatically by the workbench yet.
+
+## Intended Data2G application architecture
+
+Phonelink will be a separate app using Data2G's implemented **named KISS
+broadcast groups**. The operator's callsign is available from Data2G's
+radio/session-layer metadata (e.g. `BCAST OPEN PHONELINK FROM AG7SU`), **not
+inside the acoustic vocoder**. A PC can resolve the callsign to a previously
+authorized, cached voice profile out of band. The K6 would simply reconstruct
+a generic voice. A callsign alone is not cryptographic speaker authentication.
+
+See the [Data2G integration plan](docs/data2g-integration.md). The training UI
+does not key any radio or modify upstream Data2G.
+
 ## Project boundaries
 
 - Keep Phonelink's codec, modem experiments and tests independently versioned.
