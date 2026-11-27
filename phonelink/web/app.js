@@ -665,7 +665,7 @@ byId("openTrainFromTts").addEventListener("click",()=>state.session?setLabMode("
 
 
 // Speaker-conditioned (not codec-codebook) voice TTS studio.
-const voiceState = {status:null, manifest:null, activeJob:null, busy:false};
+const voiceState = {status:null, manifest:null, activeJob:null, busy:false, lastComparisonStamp:null};
 const voiceUrl=() => "/api/voice-tts/session/"+state.session.id;
 function voiceMsg(field,message,kind="normal"){
   labStatus(field,message,kind);
@@ -689,6 +689,10 @@ async function refreshVoiceTTS(){
   byId("voiceTrain").disabled=!data.has_dataset||!engine.gpu_verified||voiceState.busy;
   byId("voiceExport").disabled=!data.has_dataset||voiceState.busy;
   byId("voiceSpeak").disabled=!data.has_dataset||!engine.installed||voiceState.busy;
+  byId("voiceCompareRF").disabled=!data.has_dataset||!data.checkpoint||!engine.installed||voiceState.busy;
+  if(data.latest_comparison && data.latest_comparison.generated_utc!==voiceState.lastComparisonStamp){
+    renderRFComparison(data.latest_comparison);
+  }
   if(data.has_dataset){
     voiceState.manifest=await api(voiceUrl()+"/review");
     renderVoiceReviews();
@@ -864,7 +868,8 @@ async function speakPersonalTts(){
       method:"POST",headers:{"Content-Type":"application/json"},
       body:JSON.stringify({
         text:byId("voiceText").value,
-        finetuned:byId("voiceModelMode").value==="fine"
+        finetuned:byId("voiceModelMode").value==="fine",
+        pronunciation:byId("voicePronunciation").value
       })
     },15000);
     voiceState.activeJob=task.id;
@@ -883,6 +888,71 @@ async function speakPersonalTts(){
     button.removeAttribute("aria-busy");
     button.textContent=idleLabel;
     button.disabled=!state.session||!voiceState.status?.has_dataset||!voiceState.status?.engine?.installed;
+    byId("voiceCompareRF").disabled=!voiceState.status?.checkpoint;
+  }
+}
+function renderRFComparison(report){
+  const panel=byId("voiceCompareResults");
+  panel.replaceChildren();
+  voiceState.lastComparisonStamp=report.generated_utc;
+  const intro=document.createElement("p");
+  intro.textContent="Synthesized text: "+report.spoken_text+
+    ". RFsim uses an approximate FM audio path (UHF mobile profile, seed 42); not K6 hardware.";
+  panel.append(intro);
+  for(const model of report.models){
+    const column=document.createElement("div");
+    column.className="voice-compare-model";
+    const head=document.createElement("h3");
+    head.textContent=model.name==="pretrained"?"Pretrained / reference":"Fine-tuned / reference";
+    column.append(head);
+    for(const [name,label] of [
+      ["clean","Original TTS (no radio channel)"],
+      ["strong","RFsim FM · 30 dB SNR"],
+      ["challenging","RFsim FM · 12 dB SNR"],
+    ]){
+      const item=document.createElement("label");
+      item.textContent=label;
+      const player=document.createElement("audio");
+      player.controls=true;
+      player.preload="none";
+      player.src=model.audio[name];
+      item.append(player);
+      column.append(item);
+    }
+    panel.append(column);
+  }
+}
+async function comparePersonalTTSRF(){
+  if(!state.session||voiceState.busy)return;
+  const button=byId("voiceCompareRF");
+  const idleLabel=button.textContent;
+  voiceState.busy=true;
+  button.disabled=true;
+  byId("voiceSpeak").disabled=true;
+  button.textContent="Queuing comparison…";
+  button.setAttribute("aria-busy","true");
+  try{
+    const job=await voiceRequestWithTimeout(voiceUrl()+"/compare-rfsim",{
+      method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({
+        text:byId("voiceText").value,
+        pronunciation:byId("voicePronunciation").value,
+      }),
+    },15000);
+    voiceState.activeJob=job.id;
+    voiceMsg("voiceCompareStatus","Generating both TTS versions and passing each through RFsim FM. This launches both models and can take several minutes.");
+    const result=await pollVoiceJob(job.id,"voiceCompareStatus",40*60*1000,(job,elapsed)=>{
+      button.textContent="Comparing · "+elapsed+"s";
+    });
+    renderRFComparison(result);
+    voiceMsg("voiceCompareStatus","A/B test ready. Listen to the two clean samples first, then compare both FM reception conditions.","success");
+  }catch(e){voiceMsg("voiceCompareStatus",e.message,"error");}
+  finally{
+    voiceState.activeJob=null;
+    voiceState.busy=false;
+    button.removeAttribute("aria-busy");
+    button.textContent=idleLabel;
+    await refreshVoiceTTS().catch(()=>{});
   }
 }
 async function setupPersonalTtsEngine(){
@@ -908,6 +978,7 @@ byId("voiceExport").addEventListener("click",exportVoiceTTS);
 byId("voiceTrain").addEventListener("click",startVoiceTraining);
 byId("voiceLog").addEventListener("click",showVoiceTrainingLog);
 byId("voiceSpeak").addEventListener("click",speakPersonalTts);
+byId("voiceCompareRF").addEventListener("click",comparePersonalTTSRF);
 
 const cached=sessionStorage.getItem("phonelink-session-id");
 if(cached && /^[0-9a-f]{32}$/.test(cached)) loadSession(cached);

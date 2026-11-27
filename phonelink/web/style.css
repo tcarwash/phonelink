@@ -59,3 +59,10 @@ white-space:pre-wrap;color:#c0cedd;font-size:13px;line-height:1.75}
 .voice-review-check input{accent-color:var(--accent)}
 .voice-log{font-size:11px;white-space:pre-wrap;word-break:break-word;max-height:340px;overflow:auto;border:1px solid var(--border);background:#0c1726;padding:14px;border-radius:10px}
 #voiceOutputAudio{width:100%;margin-top:16px}
+.voice-comparison{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-top:18px}
+.voice-comparison>p{grid-column:1/-1;font-size:13px}
+.voice-compare-model{border:1px solid var(--border);border-radius:12px;background:#101e30;padding:16px;min-width:0}
+.voice-compare-model h3{font-size:16px;margin:0 0 12px}
+.voice-compare-model label{display:block;font-size:13px;color:var(--muted);margin-bottom:12px}
+.voice-compare-model audio{display:block;width:100%;margin-top:6px}
+@media(max-width:700px){.voice-comparison{grid-template-columns:1fr}}

@@ -15,6 +15,7 @@ const select = (begin,end) => {
 const implementation =
   select("async function voiceRequestWithTimeout", "async function prepareVoiceTTS")+
   select("async function speakPersonalTts", "async function setupPersonalTtsEngine");
+  // Includes the pairwise RFsim comparison UI and result rendering.
 
 function freshUI(responder){
   const events=[];
@@ -27,15 +28,39 @@ function freshUI(responder){
     setAttribute(k,v){this.attrs[k]=v;},
     removeAttribute(k){delete this.attrs[k];},
   };
+  let compareTitle="Compare both voices over RFsim FM";
+  const compareButton={
+    disabled:false,attrs:{},
+    get textContent(){return compareTitle;},
+    set textContent(value){compareTitle=value;events.push(["compare_button",value]);},
+    setAttribute(k,v){this.attrs[k]=v;},
+    removeAttribute(k){delete this.attrs[k];},
+  };
+  const panel={
+    children:[],
+    replaceChildren(){this.children=[];},
+    append(element){this.children.push(element);},
+  };
+  const document={
+    createElement(tag){
+      return {tag,children:[],controls:false,preload:"",
+        textContent:"",src:"",
+        append(element){this.children.push(element);}};
+    }
+  };
   const nodes={
     voiceSpeak:button,
+    voiceCompareRF:compareButton,
+    voiceCompareResults:panel,
+    voicePronunciation:{value:"letters"},
     voiceText:{value:"Test of the synthetic radio voice."},
     voiceModelMode:{value:"fine"},
   };
   const state={session:{id:"a".repeat(32)}};
-  const voiceState={busy:false,activeJob:null,status:{has_dataset:true,engine:{installed:true}}};
+  const voiceState={busy:false,activeJob:null,status:{has_dataset:true,checkpoint:true,engine:{installed:true}}};
   const context={
-    state, voiceState, events,
+    state, voiceState, events,document,
+    refreshVoiceTTS:async()=>{compareButton.disabled=voiceState.busy||!voiceState.status.checkpoint;},
     byId:(id)=>nodes[id],
     voiceUrl:()=>"/api/voice-tts/session/"+state.session.id,
     voiceMsg:(field,value,kind="normal")=>events.push(["status",value,kind]),
@@ -52,7 +77,7 @@ function freshUI(responder){
   };
   vm.createContext(context);
   vm.runInContext(implementation,context);
-  return {context,events,button,voiceState};
+  return {context,events,button,compareButton,panel,voiceState};
 }
 
 async function success(){
@@ -109,10 +134,39 @@ async function failedSubmit(){
   assert(ui.events.some(e=>e[0]==="status" && e[1]==="HTTP 500" && e[2]==="error"));
 }
 
+async function comparison(){
+  const report={
+    generated_utc:"2026-11-27T00:00:00Z",
+    spoken_text:"CQ A, G, seven, S, U.",
+    models:[
+      {name:"pretrained",audio:{clean:"/base.wav",strong:"/base-30.wav",challenging:"/base-12.wav"}},
+      {name:"fine-tuned",audio:{clean:"/fine.wav",strong:"/fine-30.wav",challenging:"/fine-12.wav"}},
+    ],
+  };
+  let n=0;
+  const ui=freshUI(async()=>{
+    if(n++===0)return {id:"d".repeat(32)};
+    return {status:"complete",progress:"Completed",result:report};
+  });
+  await ui.context.comparePersonalTTSRF();
+  assert.equal(ui.voiceState.busy,false);
+  assert.equal(ui.voiceState.activeJob,null);
+  assert.equal(ui.compareButton.disabled,false);
+  assert.equal(ui.compareButton.textContent,"Compare both voices over RFsim FM");
+  assert.equal(ui.compareButton.attrs["aria-busy"],undefined);
+  assert.equal(ui.panel.children.length,3);
+  assert.equal(ui.panel.children[1].children.length,4);
+  assert.equal(ui.panel.children[2].children.length,4);
+  assert.equal(ui.panel.children[1].children[1].children[0].src,"/base.wav");
+  assert.equal(ui.panel.children[2].children[3].children[0].src,"/fine-12.wav");
+  assert(ui.events.some(e=>e[0]==="status" && e[2]==="success"));
+}
+
 (async()=>{
   await success();
   await failure();
   await stalledPoll();
   await failedSubmit();
-  console.log("Phonelink TTS button recovery tests passed");
+  await comparison();
+  console.log("Phonelink TTS button recovery and RFsim A/B UI tests passed");
 })().catch(err=>{console.error(err);process.exitCode=1;});

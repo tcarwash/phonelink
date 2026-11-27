@@ -539,7 +539,13 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             sid=url.path.split("/")[4]
             data=self._request_json()
             return self._json(self.server.voice_tts.speak(
-                sid,data.get("text",""),data.get("finetuned",False)),202)
+                sid,data.get("text",""),data.get("finetuned",False),
+                data.get("pronunciation","raw")),202)
+        if re.fullmatch(r"/api/voice-tts/session/[0-9a-f]{32}/compare-rfsim",url.path):
+            sid=url.path.split("/")[4]
+            data=self._request_json()
+            return self._json(self.server.voice_tts.compare(
+                sid,data.get("text",""),data.get("pronunciation","letters")),202)
         if url.path == "/api/lab/train":
             payload=self._request_json()
             return self._json(self.server.lab.start_training(

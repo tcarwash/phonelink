@@ -19,6 +19,7 @@ from uuid import uuid4
 from shutil import rmtree,copyfile
 import csv,json,os,re,subprocess,sys,time,wave
 from .f5_runtime import runtime_info, accelerator_subprocess_env
+from .callsign_tts import expand_callsigns, MODES as CALLSIGN_MODES
 
 
 HEX = re.compile(r"^[a-f0-9]{32}$")
@@ -28,6 +29,7 @@ REPO = Path(__file__).resolve().parents[1]
 F5_REPO = Path(os.environ.get("PHONELINK_F5_CHECKOUT", "/storage5/dev/f5-tts-phonelink"))
 ASR_PY = Path(os.environ.get("PHONELINK_ASR_PYTHON", str(REPO/".voice-venv/bin/python")))
 F5_PY = Path(os.environ.get("PHONELINK_F5_PYTHON",str(REPO/".f5-venv/bin/python")))
+RFSIM_CLI = Path(os.environ.get("PHONELINK_RFSIM_CLI",str(REPO.parent/"rfsim/.venv/bin/rfsim")))
 
 
 def utc():
@@ -90,6 +92,9 @@ class VoiceTTSService:
             "engine":self.engine_status(),
             "has_dataset":path.is_file(),
         }
+        comparison=self.folder(sid)/"latest_comparison.json"
+        if comparison.is_file():
+            result["latest_comparison"]=json.loads(comparison.read_text())
         if path.is_file():
             manifest=json.loads(path.read_text())
             clips=manifest.get("clips",[])
@@ -160,6 +165,7 @@ class VoiceTTSService:
             elif task=="setup":result=self._setup(jid)
             elif task=="finetune":result=self._finetune(jid,sid,*args)
             elif task=="speak":result=self._speak(jid,sid,*args)
+            elif task=="compare":result=self._compare(jid,sid,*args)
             else:raise TTSLabError("Unknown task")
             self._update(jid,status="complete",progress="Completed",result=result)
         except Exception as exc:
@@ -447,7 +453,9 @@ class VoiceTTSService:
             f.seek(max(0,f.tell()-12000))
             return f.read().decode("utf8","replace")[-11000:]
 
-    def speak(self,sid,text,finetuned=False):
+    def speak(self,sid,text,finetuned=False,pronunciation="raw"):
+        if pronunciation not in CALLSIGN_MODES:
+            raise TTSLabError("Unknown callsign pronunciation mode")
         valid_text(text)
         if finetuned and not self.checkpoint(sid).is_file():
             raise TTSLabError("No completed fine-tuned voice checkpoint is available")
@@ -457,9 +465,29 @@ class VoiceTTSService:
         if not candidates:raise TTSLabError("Review at least one 3–11 second training clip as TTS reference")
         if not self.engine_status()["installed"]:
             raise TTSLabError("F5-TTS engine isn't installed; run scripts/setup_f5_tts.sh first",409)
-        return self._job("speak",sid,text,finetuned)
+        return self._job("speak",sid,text,finetuned,pronunciation)
 
-    def _speak(self,jid,sid,text,finetuned):
+    def compare(self,sid,text,pronunciation="letters"):
+        # Pair both models with an identical approved reference and spoken text.
+        self.speak_validate(sid,text,pronunciation)
+        if not self.checkpoint(sid).is_file():
+            raise TTSLabError("Fine-tuned checkpoint required for A/B test")
+        if not RFSIM_CLI.is_file():
+            raise TTSLabError("RFsim executable not found; set PHONELINK_RFSIM_CLI",409)
+        return self._job("compare",sid,text,pronunciation)
+
+    def speak_validate(self,sid,text,pronunciation):
+        valid_text(text)
+        if pronunciation not in CALLSIGN_MODES:
+            raise TTSLabError("Unknown callsign pronunciation mode")
+        manifest=self.manifest(sid)
+        if not any(x["reviewed"] and x["split"]=="train" and
+                   3<=x["duration_seconds"]<=11 for x in manifest["clips"]):
+            raise TTSLabError("Review at least one 3–11 second training reference")
+        if not self.engine_status()["installed"]:
+            raise TTSLabError("F5-TTS engine is not installed",409)
+
+    def _speak(self,jid,sid,text,finetuned,pronunciation="raw"):
         manifest=self.manifest(sid)
         refs=[x for x in manifest["clips"] if x["reviewed"] and
               x["split"]=="train" and 3<=x["duration_seconds"]<=11]
@@ -475,7 +503,7 @@ class VoiceTTSService:
         input_obj={
             "reference_audio":str(self.clip_path(sid,ref["id"])),
             "reference_text":ref["transcript"],
-            "generation_text":text,
+            "generation_text":expand_callsigns(text,pronunciation),
             "checkpoint":str(self.checkpoint(sid)) if finetuned else "",
             "output":str(out),
         }
@@ -489,10 +517,70 @@ class VoiceTTSService:
         return {
             "audio_url":f"/api/voice-tts/session/{sid}/generated/{pid}.wav",
             "model":"fine-tuned" if finetuned else "pretrained reference",
+            "spoken_text":expand_callsigns(text,pronunciation),
+            "pronunciation":pronunciation,
             "speaker_callsign":self.store.session(sid)["callsign"],
             "reference_clip_id":ref["id"],
             "disclaimer":"Consent-based speaker synthesis, no RF transmission, not an authenticated callsign."
         }
+
+    def _compare(self,jid,sid,text,pronunciation):
+        """Two F5 checkpoints -> deterministic RFsim FM -> listenable PCM WAVs.
+
+        This is an audio-channel demonstration, not a calibrated BK4819,
+        radio sensitivity, or actual on-air link-quality measurement.
+        """
+        target=self.folder(sid)/"generated"
+        target.mkdir(exist_ok=True,mode=0o700)
+        models=[]
+        for label,finetuned in (("pretrained",False),("fine-tuned",True)):
+            self._update(jid,progress=f"F5 synthesis: {label} (RFsim comparison)")
+            voice=self._speak(jid,sid,text,finetuned,pronunciation)
+            clean_name=voice["audio_url"].rsplit("/",1)[-1]
+            source=target/clean_name
+            results={"clean":voice["audio_url"]}
+            levels={}
+            for name,snr in (("strong",30),("challenging",12)):
+                self._update(jid,progress=f"RFsim FM: {label}, UHF mobile profile, {snr} dB SNR")
+                ident=uuid4().hex
+                raw=target/(ident+".float.wav")
+                output=target/(ident+".wav")
+                try:
+                    cmd=[
+                        str(RFSIM_CLI),"simulate",str(source),str(raw),
+                        "--mode","fm","--profile","uhf-mobile",
+                        "--snr-db",str(snr),"--seed","42",
+                    ]
+                    rf=subprocess.run(cmd,capture_output=True,text=True,timeout=180)
+                    if rf.returncode:
+                        raise TTSLabError("RFsim FM channel failed: "+rf.stderr[-320:])
+                    converted=subprocess.run(
+                        [str(RFSIM_CLI.parent/"python"),str(REPO/"scripts/tts_rfsim_to_pcm.py"),
+                         str(raw),str(output)],
+                        capture_output=True,text=True,timeout=60)
+                    if converted.returncode or not output.is_file():
+                        raise TTSLabError("RFsim audio conversion failed: "+converted.stderr[-320:])
+                    output.chmod(0o600)
+                    levels[name]=json.loads(converted.stdout)
+                    results[name]=f"/api/voice-tts/session/{sid}/generated/{ident}.wav"
+                finally:
+                    raw.unlink(missing_ok=True)
+            models.append({"name":label,"audio":results,"playback_scaling":levels})
+        report={
+            "session_id":sid,"text":text,
+            "spoken_text":expand_callsigns(text,pronunciation),
+            "pronunciation":pronunciation,
+            "channel":{"simulator":"RFsim simplified FM audio adapter",
+                       "profile":"uhf-mobile","seed":42,
+                       "conditions":{"strong":{"snr_db":30},
+                                     "challenging":{"snr_db":12}},
+                       "playback_scaling":"99.9th percentile to 0.90 with a 0.98 peak cap; fixed gain within each WAV, not receiver AGC",
+                       "limitations":"Uncalibrated audio-level FM/channel model; no K6/BK4819 hardware or actual RF transmission."},
+            "reference_clip_id":voice["reference_clip_id"],
+            "models":models,"generated_utc":utc(),
+        }
+        atomic_json(self.folder(sid)/"latest_comparison.json",report)
+        return report
 
     def generated_path(self,sid,pid):
         check_id(pid)

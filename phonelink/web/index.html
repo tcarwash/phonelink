@@ -251,11 +251,23 @@
               <option value="base" selected>Pretrained · zero-shot reference</option>
               <option value="fine">Fine-tuned · personal checkpoint</option>
             </select></label>
-            <div class="lab-field">Test a sentence that was never present in your recordings.</div>
+            <label class="field"><span>Callsign pronunciation</span>
+              <select id="voicePronunciation">
+                <option value="letters" selected>Separate letters · A, G, seven, S, U</option>
+                <option value="phonetic">ITU phonetics · Alfa Golf seven Sierra Uniform</option>
+                <option value="raw">As written · AG7SU</option>
+              </select>
+            </label>
           </div>
+          <p class="fineprint">Uppercase ham-style callsigns in the sentence are expanded only for synthesis. The original training transcripts are never changed.</p>
           <button id="voiceSpeak" class="primary" type="button">3 · Synthesize personal TTS</button>
           <audio id="voiceOutputAudio" class="hidden" controls preload="none"></audio>
           <p id="voiceSpeakStatus" class="status-message" aria-live="polite">A checked reference transcript and installed model runtime are required.</p>
+          <div class="action-row">
+            <button id="voiceCompareRF" class="secondary" type="button">Compare both voices over RFsim FM</button>
+          </div>
+          <p id="voiceCompareStatus" class="status-message" aria-live="polite">Generate two voices with one reference clip, then audition each clean, strong-signal FM, and challenging UHF mobile FM.</p>
+          <div id="voiceCompareResults" class="voice-comparison"></div>
         </div>
       </section>
     </section>

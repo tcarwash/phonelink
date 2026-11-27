@@ -49,6 +49,55 @@ The application does not claim a voice is trained until a real checkpoint
 exists. A prepared dataset or an LPC codebook is never displayed as a
 finished personal TTS model.
 
+## Callsign-aware listening comparison (pretrained vs fine-tuned)
+
+In **Personal voice TTS**, enter a sentence containing an uppercase ham
+callsign, for example `CQ CQ, this is AG7SU.`. Choose how the TTS
+engine should read callsign-like tokens:
+
+- **Separate characters** (default): `AG7SU` becomes
+  `A, G, seven, S, U`, separating the S and U that were previously
+  slurred together.
+- **ITU phonetics**: `Alfa Golf seven Sierra Uniform`, appropriate
+  for recognizable radio identification.
+- **As written**: leave `AG7SU` untouched for a baseline or comparison.
+
+This deliberately conservative recognizer handles uppercase patterns
+like `AG7SU` and `VK3TR`, but not every international or special
+event callsign. Ordinary words and `FT8` are left alone. It only
+changes generation text, never reviewed transcripts, datasets, or weights.
+
+Use **Compare both voices over RFsim FM** to start a reproducible A/B
+job. It uses the **same approved reference clip and exact expanded
+sentence** for both the pretrained F5 model and the one-epoch
+fine-tuned model. Each generates clean 24 kHz WAV and two **offline**
+RFsim FM audio-channel outputs:
+
+- UHF mobile profile, 30 dB channel SNR, seed 42 (strong condition)
+- UHF mobile profile, 12 dB channel SNR, seed 42 (challenging condition)
+
+The RFsim FM adapter does audio -> idealized FM/IQ -> burst
+fading/noise -> simplified discriminator audio. Playback conversion
+then applies **one fixed gain per recording**, based on its 99.9th
+percentile amplitude, with a 0.98 peak cap to avoid near-constant WAV
+clipping from discriminator spikes. This gain is not calibrated RF AGC.
+It is not the BK4819,
+an actual transmit/receive chain, a calibrated propagation prediction,
+or an end-to-end Sotto/digital decoder test. Consequently **subjective
+listening**, not WAV correlation or automated voice-similarity scores,
+determines speaker likeness and callsign intelligibility.
+
+RFsim is an **optional independent sibling project**; the workbench
+uses `../rfsim/.venv/bin/rfsim`, overrideable with
+`PHONELINK_RFSIM_CLI`. No RF hardware is opened. The two speech
+models are synthesized sequentially by the single-job workbench to
+avoid GPU contention. Model loading may take several minutes per
+sample. The six private WAVs and latest comparison JSON remain under
+`datasets/tts/<session-id>/generated/` and
+`datasets/tts/<session-id>/latest_comparison.json` respectively.
+Reloading the workbench restores the latest comparison players.
+
+
 ### Repair existing mixed-source splits without losing review work
 
 Earlier UI versions permitted a short clip from an original recording to be

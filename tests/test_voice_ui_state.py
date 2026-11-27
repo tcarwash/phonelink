@@ -17,4 +17,4 @@ def test_voice_tts_button_recovers_after_success_failure_and_stalled_fetch():
         timeout=30,
     )
     assert result.returncode == 0, (result.stdout, result.stderr)
-    assert "button recovery tests passed" in result.stdout
+    assert "button recovery and RFsim A/B UI tests passed" in result.stdout
