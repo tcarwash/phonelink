@@ -42,8 +42,9 @@ def test_browser_stage_selection(tmp_path):
         "recordings": [],
         "enrollment": {
             "core_complete": False, "core_longest_kept_seconds": 0,
-            "core_minimum_seconds": 150,
+            "core_minimum_seconds": 50,
             "refinements_kept": 0, "refinements_total": 8,
+            "suggested_kept": 0, "suggested_total": 4,
             "advanced_kept": 0, "advanced_total": 68
         },
     }

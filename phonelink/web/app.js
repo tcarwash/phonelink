@@ -43,7 +43,8 @@ function promptCompleteIds() {
 function visiblePrompts() {
   if (!state.session) return [];
   return state.session.prompts.filter(p => p.tier === state.tier &&
-    (state.tier !== "advanced" || state.category === "all" || p.category === state.category));
+    (state.tier !== "advanced" || state.category === "all" || p.category === state.category))
+    .sort((a,b) => state.tier === "refine" ? Number(Boolean(b.suggested)) - Number(Boolean(a.suggested)) : 0);
 }
 function selectPrompt(promptId) {
   if (isBusy()) {
@@ -58,7 +59,7 @@ function selectPrompt(promptId) {
   text("promptText", p.text);
   byId("promptText").classList.toggle("core-script", p.tier === "core");
   text("promptCategory", p.category.toUpperCase());
-  text("promptKind", p.tier === "core" ? "3–4 MIN · CORE" :
+  text("promptKind", p.tier === "core" ? "3 PARAGRAPHS · CORE" :
        (p.kind === "spontaneous" ? "SPEAK FREELY" : "READ ALOUD"));
   text("promptHint", p.tier === "core"
     ? "Read this once, at a comfortable pace. Natural pauses, accents and mistakes are welcome. You can scroll while recording."
@@ -66,7 +67,7 @@ function selectPrompt(promptId) {
       ? "Use your own words. Natural pauses and filler sounds are valuable."
       : "Read naturally—not too slowly and not like a synthetic voice. Pauses and fillers are fine.");
   text("timingHint", p.tier === "core"
-    ? "Target 3–4 minutes (about 450 words); one kept take ≥ 2½ minutes marks the core complete. Maximum 5 minutes."
+    ? "Three paragraphs, about 174 words. Speak naturally (roughly 60–90 seconds). A kept take ≥ 50 seconds marks the core complete."
     : p.tier === "refine" ? "Optional refinement · roughly 15–25 seconds."
     : "Advanced research prompt · optional.");
   const list = visiblePrompts();
@@ -102,8 +103,8 @@ function setTier(tier, preferred=null) {
   byId("categoryFilter").value = "all";
   show("categoryField", tier === "advanced");
   const descriptions = {
-    core: "One continuous reading of about 3–4 minutes. Core is complete after a kept take of at least 2½ minutes.",
-    refine: "Eight optional focused recordings, roughly 15–25 seconds each. Record whichever ones you want.",
+    core: "Just three paragraphs, roughly 60–90 seconds. One kept take of at least 50 seconds completes core collection.",
+    refine: "Four suggested short prompts (callsigns, vowels, fillers and expression), plus four optional extras. Each is about 15–25 seconds.",
     advanced: "The original 68 research prompts, all optional. Select a category to narrow the library."
   };
   text("tierDescription", descriptions[tier]);
@@ -132,7 +133,7 @@ function renderPromptList() {
     meta.className = "item-meta";
     meta.textContent = (done.has(p.id) ? "✓ COMPLETE • " :
       (p.tier==="core" && state.session.recordings.some(r=>r.prompt_id===p.id)
-        ? "SHORT TAKE SAVED • " : "")) + p.category;
+        ? "SHORT TAKE SAVED • " : "")) + (p.suggested && !done.has(p.id) ? "★ SUGGESTED • " : "") + p.category;
     const summary = document.createElement("span");
     summary.textContent = p.title || p.text.slice(0, 110);
     button.append(meta, summary);
@@ -203,11 +204,11 @@ function renderProgress() {
     : stage.core_longest_kept_seconds > 0
       ? "Core partial: " + seconds(stage.core_longest_kept_seconds) + " kept"
       : "Core recording needed");
-  text("takeCount", stage.refinements_kept + " / " + stage.refinements_total +
-    " optional refinements • " + kept + " kept take" + (kept===1?"":"s"));
+  text("takeCount", stage.suggested_kept + " / " + stage.suggested_total +
+    " suggested refinements • " + kept + " kept take" + (kept===1?"":"s"));
   byId("progressFill").style.width =
     ((stage.core_complete?50:Math.min(stage.core_longest_kept_seconds/stage.core_minimum_seconds,1)*50)
-     + stage.refinements_kept/stage.refinements_total*50).toFixed(1)+"%";
+     + (stage.suggested_total ? stage.suggested_kept/stage.suggested_total*50 : 0)).toFixed(1)+"%";
 }
 function renderSession() {
   if (!state.session) return;
@@ -311,7 +312,7 @@ async function beginRecording() {
     const node = new AudioWorkletNode(context, "phonelink-recorder");
     const recording = {stream, context, source, node, chunks:[], total:0,
                        rate:context.sampleRate, stopping:false,
-                       limit:state.tier === "core" ? 300 : 90};
+                       limit:state.tier === "core" ? 180 : 90};
     state.capture = recording;
     node.port.onmessage = (event) => {
       if (!state.capture || state.capture !== recording) return;
@@ -401,7 +402,7 @@ async function saveTake() {
     byId("takeNotes").value="";
     renderTakes();renderPromptList();renderProgress();
     if (prompt === "core-enrollment-01" && !state.session.enrollment.core_complete)
-      setStatus("Saved as a partial core take. Record at least 2½ minutes in one kept take to complete the core.", "success");
+      setStatus("Saved as a partial core take. A kept take of at least 50 seconds completes the core.", "success");
     else setStatus("Saved lossless recording, with 16 kHz and 8 kHz training copies.", "success");
   } catch(e) { error(e); }
   finally { state.processing=false;byId("saveTake").disabled=false; }

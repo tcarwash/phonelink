@@ -41,7 +41,7 @@ MAX_AUDIO = 64 * 1024 * 1024
 MAX_JSON = 8192
 MAX_DURATION = 305.0
 MAX_SHORT_DURATION = 90.0
-CORE_MIN_SECONDS = 150.0
+CORE_MIN_SECONDS = 50.0
 ENROLLMENT = json.loads(files("phonelink").joinpath(
     "data/workbench_enrollment_prompts.json").read_text(encoding="utf-8"))
 ADVANCED = json.loads(files("phonelink").joinpath(
@@ -54,7 +54,7 @@ CORE_ID = "core-enrollment-01"
 
 
 def enrollment_status(recordings: list[dict]) -> dict:
-    """Qualified core is one *kept* uninterrupted >=150s core take.
+    """Qualified core is one *kept* uninterrupted >=50s core take.
 
     Short attempts remain exportable/reviewable, but aren't called complete.
     Refinement and legacy advanced prompt counts never gate ZIP export.
@@ -66,6 +66,7 @@ def enrollment_status(recordings: list[dict]) -> dict:
     refine_kept = {r["prompt_id"] for r in recordings if
                    r["status"] == "keep" and r["prompt_id"] in PROMPT_MAP and
                    PROMPT_MAP[r["prompt_id"]]["tier"] == "refine"}
+    suggested_ids = {p["id"] for p in ENROLLMENT if p.get("suggested")}
     advanced_kept = {r["prompt_id"] for r in recordings if
                      r["status"] == "keep" and r["prompt_id"] in PROMPT_MAP and
                      PROMPT_MAP[r["prompt_id"]]["tier"] == "advanced"}
@@ -73,9 +74,11 @@ def enrollment_status(recordings: list[dict]) -> dict:
         "core_complete": qualified,
         "core_longest_kept_seconds": round(core_best, 2),
         "core_minimum_seconds": CORE_MIN_SECONDS,
-        "core_target_seconds": 210,
+        "core_target_seconds": 80,
         "refinements_kept": len(refine_kept),
         "refinements_total": len(ENROLLMENT) - 1,
+        "suggested_kept": len(refine_kept & suggested_ids),
+        "suggested_total": len(suggested_ids),
         "advanced_kept": len(advanced_kept),
         "advanced_total": len(ADVANCED),
         "export_allowed": True,

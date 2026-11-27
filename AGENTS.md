@@ -10,8 +10,9 @@ HF/VHF/UHF, with eventual standalone K6 receiver and transmitter support.
 
 - A standalone local web workbench runs via `python -m phonelink.workbench`.
   Workbench recordings stay inside `./datasets/` and never enter Git.
-  Guided enrollment is one 3–4 minute core passage, eight optional short
-  refinements, and the original 68 prompt library under Advanced. Keep
+  Guided enrollment is three short paragraphs (~174 words, ~60–90 seconds),
+  four suggested 20-second refinements, four more optional refinements,
+  and the original 68-prompt library under Advanced. Keep
   core completion distinct from partial export and voice model quality.
 - Capture source PCM WAV before 16k/8k downsampling; use explicit opt-in
   speaker permission, train/validation separation, and quality measurements.

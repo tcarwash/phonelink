@@ -5,16 +5,16 @@ Phonelink now defaults to a **small enrollment flow** rather than showing
 
 ## Three stages
 
-1. **Required core:** One continuous ~450-word reading, usually **3–4
-   minutes** at a natural speaking pace. Speak normally and keep real pauses,
-   hesitations and your accent. A *single kept take* of at least **150
-   seconds** marks the core collection milestone as complete. A shorter take
-   can be saved, reviewed and exported without falsely marking the core
-   complete. The recording hard limit is **5 minutes**.
-2. **Optional refinements:** Eight short prompts (~15–25 seconds each):
-   numbers/frequencies, callsigns/phonetics, vowels/accent, consonants,
-   hesitation sounds, intonation/emotion, casual radio conversation, and
-   free speech. Pick some or all. Nothing forces them.
+1. **Core:** Just **three paragraphs (~174 words)**, usually **60–90
+   seconds** at a natural pace. It includes conversational speech, radio
+   phrases, numbers, some phonetic contrasts, fillers, and intonation.
+   A *single kept take* of at least **50 seconds** marks the core collection
+   milestone complete. A shorter take can still be saved and exported.
+   The browser stops core recordings at **3 minutes**.
+2. **Refinements:** Four **suggested** short prompts (~15–25 seconds each),
+   targeting callsigns, vowels/accent, hesitations, and question/emotion
+   patterns. Four additional short prompts are available as optional extras.
+   The four suggested prompts appear first. None of these is mandatory.
 3. **Advanced:** The *original* 68 research prompts remain intact and
    selectable by category, for targeted data collection as the codec
    improves. No existing recordings or prompt IDs were changed.
@@ -69,8 +69,10 @@ it directly on the Internet or via a public HTTP reverse proxy.
   still apply processing independently.
 - Original audio is kept at the browser AudioContext sample rate; FFmpeg
   creates separate **16 kHz and 8 kHz** mono WAVs.
-- Core: 5-minute UI cap, 305-second server safety tolerance and 64 MiB
-  maximum HTTP body. Optional/advanced: 90-second cap each.
+- Core: 3-minute UI cap (to avoid accidental extra-long recordings), while
+  the server retains a 305-second safety ceiling for compatibility with
+  recordings captured using previous versions; 64 MiB maximum HTTP body.
+  Optional/advanced: 90-second cap each.
 - Sample rate accepted by the server: 8–96 kHz. At 48 kHz mono PCM,
   five minutes occupy about 28.8 MB before the smaller derived WAVs.
 - The local directory `./datasets/` is Git-ignored and private

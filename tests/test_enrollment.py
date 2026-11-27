@@ -37,10 +37,14 @@ def test_three_tiers_and_core_script():
     assert PROMPTS[0]["id"] == CORE_ID
     assert PROMPTS[0]["tier"] == "core"
     script = PROMPTS[0]["text"]
-    assert 420 <= len(script.split()) <= 530
+    assert 160 <= len(script.split()) <= 200
+    assert len(script.split("\n\n")) == 3
+    assert PROMPTS[0]["target_seconds"] == 80
+    assert PROMPTS[0]["min_qualified_seconds"] == 50
     assert "{CALLSIGN}" in script
     refinements = [p for p in PROMPTS if p["tier"] == "refine"]
     assert len(refinements) == 8
+    assert len([p for p in refinements if p.get("suggested")]) == 4
     assert all(30 <= len(p["text"].split()) <= 65 for p in refinements)
     assert all(p["target_seconds"] == 20 for p in refinements)
     assert len([p for p in PROMPTS if p["tier"] == "advanced"]) == 68
@@ -59,14 +63,27 @@ def test_old_session_progress_compatibility():
     assert progress["export_allowed"] is True
 
 
+def test_short_core_completion_threshold():
+    records = [{"prompt_id": CORE_ID, "status": "keep", "duration_seconds": 49.9}]
+    assert enrollment_status(records)["core_complete"] is False
+    assert enrollment_status(records)["core_target_seconds"] == 80
+    assert enrollment_status(records)["suggested_total"] == 4
+    records[0]["duration_seconds"] = 50.0
+    assert enrollment_status(records)["core_complete"] is True
+    records[0]["status"] = "reject"
+    assert enrollment_status(records)["core_complete"] is False
+
+
 def test_short_core_never_satisfies_core_qualification():
-    records = [{"prompt_id": CORE_ID, "status": "keep", "duration_seconds": 110},
-               {"prompt_id": CORE_ID, "status": "reject", "duration_seconds": 170},
+    records = [{"prompt_id": CORE_ID, "status": "keep", "duration_seconds": 30},
+               {"prompt_id": CORE_ID, "status": "reject", "duration_seconds": 70},
                {"prompt_id": "refine-01", "status": "keep", "duration_seconds": 20}]
     progress = enrollment_status(records)
     assert not progress["core_complete"]
-    assert progress["core_longest_kept_seconds"] == 110
+    assert progress["core_longest_kept_seconds"] == 30
     assert progress["refinements_kept"] == 1
+    assert progress["suggested_kept"] == 0
+    assert progress["suggested_total"] == 4
     records[1]["status"] = "keep"
     assert enrollment_status(records)["core_complete"] is True
     records[1]["status"] = "reject"
@@ -120,14 +137,14 @@ def test_short_prompt_limit_and_core_can_exceed_it(tmp_path):
         store.add_recording(sid, "radio-phrases-01", take)
     record = store.add_recording(sid, CORE_ID, take)
     assert record["duration_seconds"] == 95
-    assert store.session(sid)["enrollment"]["core_complete"] is False
+    assert store.session(sid)["enrollment"]["core_complete"] is True
 
 
 def test_boundaries_and_truncation():
     assert MAX_AUDIO >= 60 * 1024 * 1024
     assert MAX_DURATION >= 300
     assert MAX_SHORT_DURATION == 90
-    assert CORE_MIN_SECONDS == 150
+    assert CORE_MIN_SECONDS == 50
     assert inspect_pcm_wav(silent_wav(2))["duration_seconds"] == 2
     with pytest.raises(WorkbenchError, match="96 kHz"):
         inspect_pcm_wav(silent_wav(1, rate=100000))

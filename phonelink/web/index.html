@@ -15,7 +15,7 @@
     <section id="setup" class="setup-card">
       <div class="eyebrow">DATASET COLLECTION / 01</div>
       <h1>Your voice, captured naturally.</h1>
-      <p>Start with one natural 3–4 minute reading to establish a core voice sample. Eight short refinements are optional, and the full research library stays tucked away under Advanced. Speak in your normal accent; pauses, laughs and "uhhs" are useful data.</p>
+      <p>Start with three short paragraphs—about a minute of natural speech—then add a few targeted prompts if you'd like. Four refinements are suggested, four more are optional, and the full research library remains under Advanced. Speak in your normal accent; pauses, laughs and "uhhs" are useful data.</p>
       <div class="field-row">
         <label class="field"><span>Speaker callsign</span><input id="callsign" placeholder="e.g. AG7SU" autocapitalize="characters" autocomplete="off" spellcheck="false" maxlength="24"></label>
         <label class="field"><span>Session note (optional)</span><input id="sessionNotes" placeholder="Mic, room, or radio setup" maxlength="500"></label>
@@ -50,10 +50,10 @@
           <div class="sidebar-header"><h2>Voice enrollment</h2><span id="promptTotal"></span></div>
           <div class="tier-switch" role="group" aria-label="Prompt stage">
             <button id="coreTier" class="tier-button active" aria-pressed="true">1 · Core <span>Required</span></button>
-            <button id="refineTier" class="tier-button" aria-pressed="false">2 · Refine <span>Optional</span></button>
+            <button id="refineTier" class="tier-button" aria-pressed="false">2 · Refine <span>4 suggested</span></button>
             <button id="advancedTier" class="tier-button" aria-pressed="false">Advanced <span>68 prompts</span></button>
           </div>
-          <p id="tierDescription" class="tier-description">One 3–4 minute reading. You can save partial takes, but the core is complete after a kept take of at least 2½ minutes.</p>
+          <p id="tierDescription" class="tier-description">Three short paragraphs, around 60–90 seconds. You can save partial takes; a kept take of at least 50 seconds marks the core complete.</p>
           <label class="field hidden" id="categoryField"><span>Advanced category</span><select id="categoryFilter"><option value="all">All advanced prompts</option></select></label>
           <div id="promptList" class="prompt-list" aria-label="Select a prompt"></div>
         </aside>

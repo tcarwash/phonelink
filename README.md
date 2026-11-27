@@ -125,13 +125,14 @@ cd /storage5/dev/phonelink
 # Open http://127.0.0.1:5087 on this workstation
 ~~~
 
-It starts with one **3–4 minute required core reading** (~450 words; one kept
-take of at least 150 seconds marks collection complete), followed by **eight
-optional short refinements** for phonetics, callsigns, numbers, accents,
-intonation and natural hesitations. The original **68 prompts** remain under
-**Advanced** for targeted research, including existing session recordings.
+It starts with **three short core paragraphs** (~174 words, usually 60–90
+seconds; one kept take of at least 50 seconds marks collection complete),
+followed by **four suggested short refinements** (callsigns, accent/vowels,
+hesitation sounds and expression). Four additional short prompts are available
+but optional, and the original **68 advanced prompts** remain for targeted
+research. Existing recordings and sessions remain accessible.
 
-It captures lossless mono PCM WAV in the browser (five-minute core limit),
+It captures lossless mono PCM WAV in the browser (three-minute core UI limit),
 previews each take, saves 16k/8k training copies, and supports keep/reject,
 retakes, deletion, session resume and ZIP export with labels, quality metrics
 and collection progress. **Partial exports are always allowed** and explicit
