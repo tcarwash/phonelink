@@ -46,6 +46,7 @@
         <button id="recordTab" class="lab-tab active" type="button" aria-pressed="true">Record speech</button>
         <button id="trainTab" class="lab-tab" type="button" aria-pressed="false">Train & evaluate</button>
         <button id="ttsTab" class="lab-tab" type="button" aria-pressed="false">Text-to-speech tests</button>
+        <button id="voiceTab" class="lab-tab" type="button" aria-pressed="false">Personal voice TTS</button>
       </nav>
       <div id="recordWorkspace">
       <div class="progress-area">
@@ -183,6 +184,78 @@
             <label><span>Through selected acoustic codec</span><audio id="ttsDecoded" controls preload="none"></audio></label>
           </div>
           <p id="ttsStatus" class="status-message" role="status" aria-live="polite">Select an acoustic model in Train & evaluate, then enter a sentence and generate audio.</p>
+        </div>
+      </section>
+
+      <section id="voiceWorkspace" class="hidden lab-content" aria-label="Speaker-conditioned TTS training">
+        <div class="lab-card">
+          <div class="eyebrow">PERSONAL TTS / PRETRAINED MODEL ADAPTATION</div>
+          <h2>Train a voice that reads new text</h2>
+          <p>Unlike the acoustic codebook, this fine-tunes a pretrained <strong>text-to-speech model</strong> using your approved recordings and corrected transcripts. Keep speaker identity in your private enrollment metadata, not in vocoder packets.</p>
+          <div id="voiceDataSummary" class="lab-field">Loading current enrollment…</div>
+          <div class="action-row">
+            <button id="voicePrepare" class="primary" type="button">1 · Prepare voice clips & ASR drafts</button>
+            <button id="voiceReload" class="secondary" type="button">Reload review</button>
+          </div>
+          <p id="voicePrepareStatus" class="status-message" aria-live="polite">The speech recognizer runs locally and only proposes transcripts; every clip needs review.</p>
+          <p class="fineprint">Raw audio stays private under datasets/tts. The 48 kHz originals are retained and downsampled to 24 kHz for this TTS engine. F5-TTS pretrained weights: CC BY-NC 4.0 (noncommercial). No voice weights are placed on the radio.</p>
+        </div>
+
+        <div class="lab-card">
+          <div class="eyebrow">REVIEW / TEXT MUST MATCH THE AUDIO</div>
+          <h2>Verify the training clips</h2>
+          <p>Listen to each clip, fix the proposed transcript, and mark it reviewed. Anything that wasn't spoken—including spontaneous prompt instructions—must not be used as training text. You can exclude a clip, and the validation split is reserved from different original recordings.</p>
+          <div class="lab-fieldrow">
+            <div id="voiceReviewSummary" class="lab-field">Prepare clips to begin review.</div>
+            <label class="field"><span>Filter</span><select id="voiceReviewFilter">
+              <option value="unreviewed">Needs review</option>
+              <option value="all">All clips</option>
+              <option value="train">Training clips</option>
+              <option value="validation">Held-out validation</option>
+              <option value="exclude">Excluded</option>
+            </select></label>
+          </div>
+          <div id="voiceReviewList" class="voice-review-list"></div>
+        </div>
+
+        <div class="lab-card">
+          <div class="eyebrow">TTS FINE-TUNING / WORKSTATION GPU</div>
+          <h2>Adapt the pretrained TTS model</h2>
+          <p id="voiceEngineStatus">Checking optional F5-TTS runtime…</p>
+          <div class="lab-fieldrow">
+            <label class="field"><span>Total training epochs</span><select id="voiceEpochs">
+              <option value="1" selected>1 · Setup / smoke test</option>
+              <option value="5">5 · Early sample</option>
+              <option value="20">20 · Research iteration</option>
+              <option value="50">50 · Extended research</option>
+            </select></label>
+            <div class="lab-field">Fine-tuning is intentionally separate from the LPC codec, and starts only after all retained clips have reviewed transcripts.</div>
+          </div>
+          <div class="action-row">
+            <button id="voiceSetup" class="secondary" type="button">Install optional F5-TTS engine</button>
+            <button id="voiceExport" class="secondary" type="button">Validate & export F5 dataset</button>
+            <button id="voiceTrain" class="primary" type="button">2 · Fine-tune personal TTS</button>
+            <button id="voiceLog" class="secondary" type="button">Show training log</button>
+          </div>
+          <p id="voiceTrainStatus" class="status-message" aria-live="polite">Training requires a compatible isolated F5-TTS runtime and a fine-tunable pretrained checkpoint.</p>
+          <pre id="voiceTrainLog" class="hidden voice-log"></pre>
+        </div>
+
+        <div class="lab-card">
+          <div class="eyebrow">SPEAKER TTS / NEW SENTENCE TEST</div>
+          <h2>Does the voice sound recognizable?</h2>
+          <p>Generate a new sentence using the approved reference clip with either the unchanged pretrained F5-TTS or your fine-tuned checkpoint. These are genuine speaker-conditioned TTS paths—not the generic eSpeak codec demo.</p>
+          <label class="field"><span>Sentence to synthesize</span><textarea id="voiceText" rows="3" maxlength="260">CQ CQ, this is AG7SU. Uh, that is an interesting signal. Can you say the last number again?</textarea></label>
+          <div class="lab-fieldrow">
+            <label class="field"><span>TTS model</span><select id="voiceModelMode">
+              <option value="base" selected>Pretrained · zero-shot reference</option>
+              <option value="fine">Fine-tuned · personal checkpoint</option>
+            </select></label>
+            <div class="lab-field">Test a sentence that was never present in your recordings.</div>
+          </div>
+          <button id="voiceSpeak" class="primary" type="button">3 · Synthesize personal TTS</button>
+          <audio id="voiceOutputAudio" class="hidden" controls preload="none"></audio>
+          <p id="voiceSpeakStatus" class="status-message" aria-live="polite">A checked reference transcript and installed model runtime are required.</p>
         </div>
       </section>
     </section>

@@ -34,6 +34,7 @@ import wave
 import zipfile
 
 from .lab import LabService, LabError
+from .voice_tts import VoiceTTSService, TTSLabError
 
 
 CALLSIGN = re.compile(r"^[A-Z0-9]{1,4}[0-9][A-Z0-9]{1,6}(?:/[A-Z0-9]{1,6})?$")
@@ -440,6 +441,31 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             return self._json(PROMPTS)
         if path == "/api/lab/models":
             return self._json(self.server.lab.models())
+        if re.fullmatch(r"/api/voice-tts/session/[0-9a-f]{32}",path):
+            sid=path.split("/")[-1]
+            return self._json(self.server.voice_tts.status(sid))
+        if re.fullmatch(r"/api/voice-tts/session/[0-9a-f]{32}/review",path):
+            sid=path.split("/")[-2]
+            return self._json(self.server.voice_tts.manifest(sid))
+        if re.fullmatch(r"/api/voice-tts/jobs/[0-9a-f]{32}",path):
+            return self._json(self.server.voice_tts.job(path.rsplit("/",1)[-1]))
+        if re.fullmatch(r"/api/voice-tts/session/[0-9a-f]{32}/log",path):
+            sid=path.split("/")[-2]
+            return self._json({"log":self.server.voice_tts.train_log(sid)})
+        if re.fullmatch(r"/api/voice-tts/session/[0-9a-f]{32}/clips/[0-9a-f]{32}\.wav",path):
+            parts=path.split("/")
+            sid=parts[4];cid=parts[-1][:-4]
+            audio=self.server.voice_tts.clip_path(sid,cid)
+            self._headers(200,"audio/wav",audio.stat().st_size)
+            with audio.open("rb") as fd:shutil.copyfileobj(fd,self.wfile)
+            return
+        if re.fullmatch(r"/api/voice-tts/session/[0-9a-f]{32}/generated/[0-9a-f]{32}\.wav",path):
+            parts=path.split("/")
+            sid=parts[4];gid=parts[-1][:-4]
+            audio=self.server.voice_tts.generated_path(sid,gid)
+            self._headers(200,"audio/wav",audio.stat().st_size)
+            with audio.open("rb") as fd:shutil.copyfileobj(fd,self.wfile)
+            return
         if re.fullmatch(r"/api/lab/jobs/[0-9a-f]{32}", path):
             return self._json(self.server.lab.job(path.rsplit("/", 1)[-1]))
         if re.fullmatch(r"/api/lab/previews/[0-9a-f]{32}/(?:source|decoded)\.wav", path):
@@ -486,6 +512,34 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
     def _post(self):
         self._origin()
         url = urlparse(self.path)
+        if re.fullmatch(r"/api/voice-tts/session/[0-9a-f]{32}/setup",url.path):
+            sid=url.path.split("/")[4]
+            self._request_json()
+            return self._json(self.server.voice_tts.setup(sid),202)
+        if re.fullmatch(r"/api/voice-tts/session/[0-9a-f]{32}/prepare",url.path):
+            sid=url.path.split("/")[4]
+            self._request_json() # Require explicit POST from a same-origin UI.
+            return self._json(self.server.voice_tts.prepare(sid),202)
+        if re.fullmatch(r"/api/voice-tts/session/[0-9a-f]{32}/clips/[0-9a-f]{32}/review",url.path):
+            parts=url.path.split("/")
+            data=self._request_json()
+            return self._json(self.server.voice_tts.review(
+                parts[4],parts[6],data.get("transcript",""),
+                data.get("reviewed",False),data.get("split","train")))
+        if re.fullmatch(r"/api/voice-tts/session/[0-9a-f]{32}/export",url.path):
+            sid=url.path.split("/")[4]
+            self._request_json()
+            return self._json(self.server.voice_tts.export_f5(sid))
+        if re.fullmatch(r"/api/voice-tts/session/[0-9a-f]{32}/finetune",url.path):
+            sid=url.path.split("/")[4]
+            data=self._request_json()
+            return self._json(self.server.voice_tts.finetune(
+                sid,data.get("epochs",1)),202)
+        if re.fullmatch(r"/api/voice-tts/session/[0-9a-f]{32}/speak",url.path):
+            sid=url.path.split("/")[4]
+            data=self._request_json()
+            return self._json(self.server.voice_tts.speak(
+                sid,data.get("text",""),data.get("finetuned",False)),202)
         if url.path == "/api/lab/train":
             payload=self._request_json()
             return self._json(self.server.lab.start_training(
@@ -538,7 +592,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
     def _dispatch(self, func):
         try:
             func()
-        except (WorkbenchError, LabError) as e:
+        except (WorkbenchError, LabError, TTSLabError) as e:
             self._json({"error": str(e)}, e.status)
         except (BrokenPipeError, ConnectionResetError):
             pass
@@ -558,6 +612,7 @@ def make_server(host: str, port: int, dataset_path: str | Path) -> ThreadingHTTP
     server = ThreadingHTTPServer((host, port), WorkbenchHandler)
     server.store = WorkbenchStore(dataset_path)
     server.lab = LabService(server.store)
+    server.voice_tts = VoiceTTSService(server.store)
     server.daemon_threads = True
     return server
 

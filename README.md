@@ -147,10 +147,24 @@ The same browser also provides **Train & evaluate** (fit a local acoustic
 codebook from kept recordings, inspect holdout LPC errors and A/B audition
 your speech) and **Text-to-speech tests** (type a message, render with a
 local generic eSpeak-NG voice and compare the original against the 450/900/
-1200 bps acoustic codec reconstruction). The workbench never sends recorded
-audio to any external API. **Training an LPC codebook is not training a
-personal TTS voice or voice clone**; true speaker-conditioned TTS is future
-research.
+1200 bps acoustic codec reconstruction).
+
+A separate **Personal voice TTS** tab now supports real speaker-model
+adaptation: prepare 24 kHz audio clips from your own retained recordings,
+use local faster-whisper to draft transcripts, listen and correct/review
+them, reserve held-out validation utterances, export an F5-TTS dataset,
+install an isolated F5 runtime, trigger genuine pretrained model
+fine-tuning, follow its job/log status and synthesize new text with either
+the pretrained reference voice or a trained checkpoint. **TTS training is
+not the acoustic codebook trainer.** F5 pretrained weights are CC BY-NC
+(noncommercial), its engine needs suitable hardware, and a checkpoint
+must actually be produced before claiming that a personal voice is
+trained. See [personal TTS training](docs/personal-tts-training.md).
+
+The workbench never sends recorded audio to an external API; ASR
+pretrained model weights may download initially, but speech processing
+is local. Speaker identity is session/callsign metadata, never part
+of vocoder frames.
 
 Two pre-trained generic **acoustic dictionary baselines** are included:
 a single-speaker LJ Speech public-domain codebook and a mixed LJ Speech +

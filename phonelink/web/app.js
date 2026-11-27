@@ -217,6 +217,7 @@ function renderSession() {
   show("exportZip", true);
   byId("recordTab").disabled=false;
   byId("trainTab").disabled=false;
+  byId("voiceTab").disabled=false;
   setLabMode("record");
   text("activeCall", sess.callsign);
   text("sessionCreated", "Created " + new Date(sess.created_utc).toLocaleString() + " • locally stored");
@@ -445,6 +446,7 @@ function ttsOnlyGuest() {
   show("exportZip",false);
   byId("recordTab").disabled=true;
   byId("trainTab").disabled=true;
+  byId("voiceTab").disabled=true;
   text("activeCall","VOICE LAB");
   text("sessionCreated","Synthetic speech demonstration • no recording, callsign or consent required");
   setLabMode("tts");
@@ -477,7 +479,7 @@ byId("callsign").addEventListener("input",(e)=>{
 
 // Local speech model training + TTS codec testing (speaker identity stays in session metadata).
 const labState = {mode:"record", models:[], modelId:null, training:false};
-const LAB_MODES = ["record","train","tts"];
+const LAB_MODES = ["record","train","tts","voice"];
 function labStatus(id, message, type="normal") {
   const element = byId(id);
   element.textContent = String(message);
@@ -498,6 +500,9 @@ function setLabMode(mode) {
   }
   if(mode==="tts") {
     refreshModels().catch(e=>labStatus("ttsStatus",e.message,"error"));
+  }
+  if(mode==="voice") {
+    refreshVoiceTTS().catch(e=>labStatus("voicePrepareStatus",e.message,"error"));
   }
 }
 function renderTrainingData() {
@@ -657,6 +662,216 @@ byId("startTraining").addEventListener("click",startLocalTraining);
 byId("generateTts").addEventListener("click",generateTtsTest);
 byId("auditionButton").addEventListener("click",auditionRecordedTake);
 byId("openTrainFromTts").addEventListener("click",()=>state.session?setLabMode("train"):changeSession());
+
+
+// Speaker-conditioned (not codec-codebook) voice TTS studio.
+const voiceState = {status:null, manifest:null, activeJob:null, busy:false};
+const voiceUrl=() => "/api/voice-tts/session/"+state.session.id;
+function voiceMsg(field,message,kind="normal"){
+  labStatus(field,message,kind);
+}
+async function refreshVoiceTTS(){
+  if(!state.session)return;
+  const data=await api(voiceUrl());
+  voiceState.status=data;
+  const kept=state.session.recordings.filter(x=>x.status==="keep");
+  const duration=kept.reduce((n,x)=>n+x.duration_seconds,0);
+  text("voiceDataSummary",kept.length+" approved takes • "+
+       seconds(duration)+" of private audio • "+(data.has_dataset?"TTS clips prepared":"TTS clips not prepared"));
+  const engine=data.engine;
+  text("voiceEngineStatus",engine.installed
+    ? "F5 checkout and Python environment found. GPU support and pretrained checkpoint downloads must still be verified. Noncommercial pretrained weights."
+    : "F5-TTS is not installed yet. Run scripts/setup_f5_tts.sh on the workstation before fine-tuning or personal TTS generation. Preparing and correcting transcripts works without it.");
+  byId("voicePrepare").disabled=data.has_dataset||voiceState.busy;
+  byId("voiceSetup").disabled=engine.installed||voiceState.busy;
+  byId("voiceTrain").disabled=!data.has_dataset||!engine.installed||voiceState.busy;
+  byId("voiceExport").disabled=!data.has_dataset||voiceState.busy;
+  byId("voiceSpeak").disabled=!data.has_dataset||!engine.installed||voiceState.busy;
+  if(data.has_dataset){
+    voiceState.manifest=await api(voiceUrl()+"/review");
+    renderVoiceReviews();
+  } else {
+    voiceState.manifest=null;
+    byId("voiceReviewList").replaceChildren();
+    text("voiceReviewSummary","No clips prepared yet. Start with the preparation button.");
+  }
+  if(data.checkpoint){
+    voiceMsg("voiceTrainStatus","A fine-tuned checkpoint is available. Compare it with the pretrained model.","success");
+  }
+}
+function renderVoiceReviews(){
+  const manifest=voiceState.manifest;
+  if(!manifest)return;
+  const clips=manifest.clips;
+  const pending=clips.filter(x=>x.split!=="exclude"&&!x.reviewed);
+  const train=clips.filter(x=>x.split==="train"&&x.reviewed);
+  const valid=clips.filter(x=>x.split==="validation"&&x.reviewed);
+  text("voiceReviewSummary",
+      clips.length+" clips • "+pending.length+" need review • "+
+      train.length+" training approved • "+valid.length+" validation approved");
+  const filter=byId("voiceReviewFilter").value;
+  const view=clips.filter(x=>filter==="all"||(filter==="unreviewed"
+    ?x.split!=="exclude"&&!x.reviewed:x.split===filter));
+  const list=byId("voiceReviewList");list.replaceChildren();
+  if(!view.length){
+    const p=document.createElement("p");p.className="empty";
+    p.textContent="No clips in this filter.";list.append(p);return;
+  }
+  // Keep DOM light on long recordings; navigation by filters for now.
+  for(const clip of view){
+    const card=document.createElement("div");card.className="voice-clip";
+    const headline=document.createElement("div");headline.className="take-meta";
+    headline.textContent=clip.source_prompt_id+" • "+seconds(clip.duration_seconds)+
+      " • "+(clip.asr_draft?"ASR suggestion (unverified)":"No transcript")+
+      (clip.reviewed?" • ✓ reviewed":"");
+    const audio=document.createElement("audio");
+    audio.controls=true;audio.preload="none";
+    audio.src=voiceUrl()+"/clips/"+clip.id+".wav";
+    const label=document.createElement("label");label.className="field";
+    const title=document.createElement("span");title.textContent="Exactly what was spoken";
+    const edit=document.createElement("textarea");
+    edit.value=clip.transcript||"";
+    edit.rows=2;edit.maxLength=260;edit.spellcheck=true;
+    label.append(title,edit);
+    const controls=document.createElement("div");controls.className="voice-clip-controls";
+    const split=document.createElement("select");
+    for(const key of ["train","validation","exclude"]){
+      const o=new Option(key==="train"?"Training":key==="validation"?"Validation (held-out)":"Exclude",key);
+      split.add(o);
+    }
+    split.value=clip.split;
+    const check=document.createElement("label");check.className="voice-review-check";
+    const approved=document.createElement("input");
+    approved.type="checkbox";approved.checked=clip.reviewed;
+    check.append(approved,document.createTextNode(" I checked this text against the audio"));
+    const save=document.createElement("button");
+    save.className="secondary";save.textContent="Save clip review";
+    save.addEventListener("click",async ()=>{
+      save.disabled=true;
+      try{
+        if(approved.checked&&!edit.value.trim()){
+          throw Error("Enter the actual words or uncheck reviewed.");
+        }
+        await api(voiceUrl()+"/clips/"+clip.id+"/review",{
+          method:"POST",headers:{"Content-Type":"application/json"},
+          body:JSON.stringify({
+            transcript:edit.value,reviewed:approved.checked,split:split.value
+          })
+        });
+        voiceState.manifest=await api(voiceUrl()+"/review");
+        renderVoiceReviews();
+        voiceMsg("voicePrepareStatus","Saved review for "+clip.source_prompt_id+".","success");
+      }catch(e){voiceMsg("voicePrepareStatus",e.message,"error");save.disabled=false;}
+    });
+    controls.append(split,check,save);
+    card.append(headline,audio,label,controls);
+    list.append(card);
+  }
+}
+async function pollVoiceJob(jobId,which,deadlineMs=30*60*1000){
+  const started=Date.now();
+  while(Date.now()-started<deadlineMs){
+    const j=await api("/api/voice-tts/jobs/"+jobId);
+    voiceMsg(which,j.progress||j.status);
+    if(j.status==="complete")return j.result;
+    if(j.status==="error")throw Error(j.error||"TTS job failed");
+    await new Promise(resolve=>setTimeout(resolve,1600));
+  }
+  throw Error("Job continues on the workstation; reload the status and logs.");
+}
+async function prepareVoiceTTS(){
+  if(!state.session||voiceState.busy)return;
+  voiceState.busy=true;byId("voicePrepare").disabled=true;
+  try{
+    const job=await api(voiceUrl()+"/prepare",{
+      method:"POST",headers:{"Content-Type":"application/json"},body:"{}"
+    });
+    voiceMsg("voicePrepareStatus","Preparing and transcribing speaker audio locally…");
+    const result=await pollVoiceJob(job.id,"voicePrepareStatus",40*60*1000);
+    await refreshVoiceTTS();
+    voiceMsg("voicePrepareStatus",result.clips+" clips prepared. Review every draft transcript before training.","success");
+  }catch(e){voiceMsg("voicePrepareStatus",e.message,"error");}
+  finally{voiceState.busy=false;await refreshVoiceTTS().catch(()=>{});}
+}
+async function exportVoiceTTS(){
+  if(!state.session)return;
+  try{
+    const result=await api(voiceUrl()+"/export",{
+      method:"POST",headers:{"Content-Type":"application/json"},body:"{}"
+    });
+    voiceMsg("voiceTrainStatus",result.train_count+" train clips ("+
+      seconds(result.train_seconds)+") and "+result.validation_count+
+      " held-out clips ("+seconds(result.validation_seconds)+
+      ") validated. Training CSV prepared privately.","success");
+  }catch(e){voiceMsg("voiceTrainStatus",e.message,"error");}
+}
+async function startVoiceTraining(){
+  if(!state.session||voiceState.busy)return;
+  if(!confirm("Train a personal voice on this machine using the reviewed audio? F5 pretrained weights are CC BY-NC (noncommercial). Training uses local compute and may consume significant GPU memory."))return;
+  voiceState.busy=true;
+  byId("voiceTrain").disabled=true;
+  try{
+    const job=await api(voiceUrl()+"/finetune",{
+      method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({epochs:Number(byId("voiceEpochs").value)})
+    });
+    voiceMsg("voiceTrainStatus","Fine-tuning F5-TTS on reviewed recordings…");
+    await pollVoiceJob(job.id,"voiceTrainStatus",6*60*60*1000);
+    voiceMsg("voiceTrainStatus","Personal TTS checkpoint saved. Use the test area below to hear new speech.","success");
+  }catch(e){voiceMsg("voiceTrainStatus",e.message,"error");}
+  finally{voiceState.busy=false;await refreshVoiceTTS().catch(()=>{});}
+}
+async function showVoiceTrainingLog(){
+  if(!state.session)return;
+  try{
+    const data=await api(voiceUrl()+"/log");
+    byId("voiceTrainLog").textContent=data.log||"No fine-tuning log yet.";
+    show("voiceTrainLog",true);
+  }catch(e){voiceMsg("voiceTrainStatus",e.message,"error");}
+}
+async function speakPersonalTts(){
+  if(!state.session||voiceState.busy)return;
+  voiceState.busy=true;byId("voiceSpeak").disabled=true;
+  try{
+    const task=await api(voiceUrl()+"/speak",{
+      method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({
+        text:byId("voiceText").value,
+        finetuned:byId("voiceModelMode").value==="fine"
+      })
+    });
+    voiceMsg("voiceSpeakStatus","Synthesizing speaker-conditioned TTS locally…");
+    const result=await pollVoiceJob(task.id,"voiceSpeakStatus",20*60*1000);
+    setPlayer("voiceOutputAudio",result.audio_url);
+    show("voiceOutputAudio",true);
+    voiceMsg("voiceSpeakStatus",
+      "Synthesized using "+result.model+" with a reviewed reference clip. Listen critically for similarity and intelligibility.","success");
+  }catch(e){voiceMsg("voiceSpeakStatus",e.message,"error");}
+  finally{voiceState.busy=false;byId("voiceSpeak").disabled=false;}
+}
+async function setupPersonalTtsEngine(){
+  if(!state.session||voiceState.busy)return;
+  if(!confirm("Install the optional F5-TTS runtime into an isolated Python environment? This downloads third-party code and dependencies; its pretrained weights are noncommercial."))return;
+  voiceState.busy=true;
+  byId("voiceSetup").disabled=true;
+  try{
+    const job=await api(voiceUrl()+"/setup",{
+      method:"POST",headers:{"Content-Type":"application/json"},body:"{}"
+    });
+    voiceMsg("voiceTrainStatus","Installing F5-TTS dependencies. This doesn't send your recordings anywhere.");
+    await pollVoiceJob(job.id,"voiceTrainStatus",60*60*1000);
+    voiceMsg("voiceTrainStatus","F5-TTS runtime installed; GPU compatibility and model downloads still need verification.","success");
+  }catch(e){voiceMsg("voiceTrainStatus",e.message,"error");}
+  finally{voiceState.busy=false;await refreshVoiceTTS().catch(()=>{});}
+}
+byId("voiceSetup").addEventListener("click",setupPersonalTtsEngine);
+byId("voicePrepare").addEventListener("click",prepareVoiceTTS);
+byId("voiceReload").addEventListener("click",()=>refreshVoiceTTS().catch(e=>voiceMsg("voicePrepareStatus",e.message,"error")));
+byId("voiceReviewFilter").addEventListener("change",renderVoiceReviews);
+byId("voiceExport").addEventListener("click",exportVoiceTTS);
+byId("voiceTrain").addEventListener("click",startVoiceTraining);
+byId("voiceLog").addEventListener("click",showVoiceTrainingLog);
+byId("voiceSpeak").addEventListener("click",speakPersonalTts);
 
 const cached=sessionStorage.getItem("phonelink-session-id");
 if(cached && /^[0-9a-f]{32}$/.test(cached)) loadSession(cached);
