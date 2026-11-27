@@ -14,6 +14,13 @@ as the Quansheng K6, but there is no claim of that yet.
   packet erasure handling, and sender/receiver CLI.
 - ✅ Phoneme token packets → audible speech reconstruction on a desktop using
   separately installed eSpeak-NG.
+- ✅ **Experimental v2 symbolic phoneme-event wire format** (phone IDs, 10 ms
+  duration ticks, optional pitch hints), independently decoded through
+  external Sotto-TTS phoneme/diphone tables and its fixed-point Sotto decoder.
+  A 3.25-second controlled text-oracle example used **125 wire bytes** versus
+  **486 Sotto acoustic bytes**, but this is **not yet live microphone coding**;
+  callsign audio regression is known. See
+  [symbolic → Sotto prototype](docs/symbolic-sotto-prototype.md).
 - ✅ Deterministic frame loss/BER and burst erasure simulator.
 - ✅ Actual primitive DBPSK IQ waveform → **RFSim** fading/noise → differential
   demodulator → bit, CRC and packet error measurements, with optional Hamming
@@ -86,6 +93,37 @@ python3 -m phonelink.cli encode-audio \
   -i recording.wav -o demo/recording.pl \
   --stt-command 'python3 /path/to/my_transcriber.py {input}'
 ```
+
+## Symbolic phonemes → Sotto-TTS (offline experimental v2)
+
+Phonelink now has a **separate v2 packet format** for Sotto-compatible
+phoneme IDs, stress, explicit timing, and sparse pitch hints. A Sotto-TTS
+adapter reconstructs speech from decoded tokens, without plaintext text at
+the receiver. The existing eSpeak v1 protocol remains unchanged.
+
+Use an **external** read-only checkout of [baitisj/sotto](https://github.com/baitisj/sotto)
+and build its reference decoder; Sotto is not vendored and its source is not
+modified:
+
+```sh
+git clone --depth 1 https://github.com/baitisj/sotto.git build/sotto-upstream
+make -C build/sotto-upstream c37 -j4
+uv pip install --python .venv/bin/python numpy scipy soundfile pesq pystoi pytest
+.venv/bin/python scripts/symbolic_sotto_demo.py roundtrip \
+    --text 'CQ CQ. This is AG7SU. Your signal is five nine.' \
+    --out demo/symbolic-radio
+
+# Decode solely from the packet file, using a different speech-unit table:
+.venv/bin/python scripts/symbolic_sotto_demo.py decode \
+    -i demo/symbolic-radio/message.pl2 \
+    -o demo/symbolic-radio/received-robot.wav --table robot
+```
+
+See [the protocol, test reports and limitations](docs/symbolic-sotto-prototype.md).
+These results use known text to obtain ideal phonetic units; real-time
+microphone-to-phoneme extraction and on-radio synthesis are unproven. The
+Sotto direct-text path currently handles NATO callsigns better than the
+symbolic decoder, because of special whole-word speech units.
 
 ## Test against HF channels with RFSim
 
