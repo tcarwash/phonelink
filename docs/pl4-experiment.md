@@ -145,6 +145,40 @@ RFSim and Data2G stay read-only.
   SNR/profile where RADE has failed, with latency stated, or delivers a
   store-and-forward/relay use case RADE can't.
 
+## Voice packs and watermarking (future)
+
+Not part of the A/B experiment; depends on C working first. PC receivers
+only; the K6 always uses the default voice.
+
+- **Idea:** low-rate tokens carry what was said and how (sounds, timing,
+  pitch, energy) but little of who. A receiver-side vocoder conditioned on
+  the sender's voice restores it. Unknown sender, missing pack, or a pack
+  built for another token version -> default voice.
+- **Two forms:** a speaker embedding for one shared vocoder (tiny, no
+  per-voice training, weaker match) or a fine-tuned vocoder (closer match,
+  larger, retrained when the token format changes).
+- **Distribution:** the operator hosts a pack + manifest at a fixed URL
+  (own site, linked from QRZ). Manifest: callsign, compatible codec tags /
+  token version, pack version, SHA256 of the pack file, optional
+  signature. Receiver caches by callsign, checks the hash, falls back on
+  any mismatch. Lookup key is the Data2G `FROM` callsign, never tokens.
+- **Labeling:** output metadata and UI say when audio is rendered with a
+  published voice pack. Callsigns are unauthenticated on air; the operator
+  community accepts that, the UI just stays honest about what was rendered.
+- **Publishing is the operator's choice:** a published pack is a usable
+  voice model of that person. The manifest can state intended use.
+- **Watermarking:** every voice-pack render gets an inaudible watermark
+  whose payload is a 16-bit ID derived from the pack hash; default-voice
+  renders get a generic "phonelink synthetic" ID. Candidate: AudioSeal
+  (Meta, MIT incl. weights, 16-bit message, localized detection).
+  Post-decode watermarking is removable by anyone running the open
+  decoder; it labels honest use and lets an operator show a clip came from
+  their pack. Stronger option: fine-tune the pack's vocoder with a
+  watermark-detector loss so its own output carries the mark.
+- **Open test:** AudioSeal targets 16 kHz and higher; measure detection on
+  phonelink's 8 kHz narrowband output and after re-transmission over
+  FM/SSB in RFSim.
+
 ## Steps
 
 1. PL4 pack/unpack + RS erasure parity + PAV2-F, with tests (no RF).
