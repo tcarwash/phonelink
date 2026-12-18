@@ -153,6 +153,37 @@ RFSim and Data2G stay read-only.
 - Not yet: VHF/FM (Data2G `DATA2G_PROFILE=fm` + `fmchannel`), slow fading
   continuous across several bursts, real control-codeword masks.
 
+### First results: B (PAV2-F, 40 ms) on qpsk-r1/2 (2026-12-18)
+
+8 LJSpeech clips (50 s speech) x 8 seeds = 64 utterances per cell; phonelink
+d08109a, Data2G 65ef62d0; raw JSON `demo/pl4/sweep-qpsk-r1_2-hop2.json`.
+SNR in Data2G's 2500 Hz convention. "Complete" = every frame delivered.
+Transport loss only: this says nothing about audio quality.
+
+| Channel | SNR for >= 95% utterances complete (no parity) | Notes |
+|---|---|---|
+| AWGN | 0 dB (all lost at -2) | sharp cliff |
+| mpp | ~4 dB (97%) | 2 dB: 69% complete, 18% speech lost |
+| mps | ~6 dB (97%) | 4 dB: 86% |
+| nvis-d | > 8 dB (84% at 8) | 7 ms echo exceeds the 4 ms guard interval |
+
+Airtime: 1.11 s per second of speech without parity, 1.41 with 25% and
+1.54 with 50%.
+
+**Parity in the same burst barely helps** (mpp 2 dB: 69% -> 81%; nvis-d:
+none) while costing 27-39% airtime. Data2G spreads every codeword over the
+whole burst, so a fade takes codewords out together: losses within one
+burst are close to all-or-nothing. Time diversity has to come from
+*separate* bursts (parity or repeats sent later), or from a lower code
+rate inside the burst. Both are the next sweep.
+
+Very rough comparison with RADE V2 (README: 30% WER threshold -2 dB on
+MPP, 3000 Hz, i.e. about -1.2 dB in Data2G's convention): B needs about
++4 dB on mpp just to deliver its bits, several dB worse, at a mode with
+wider bandwidth (~1200 vs ~820 Hz). Metrics differ (transport completeness
+vs WER), so this only says B on qpsk-r1/2 is not competitive on reach;
+it is not a measured head-to-head. Step 4 runs RADE on the same channel.
+
 ## Audio and evaluation
 
 - Speech: LJSpeech (already supported by `scripts/prepare_open_speech.py`)
