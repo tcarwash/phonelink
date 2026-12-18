@@ -125,6 +125,34 @@ Two stages, so codec changes don't re-run the modem:
 The toy DBPSK in `rfsim_bridge.py` is not used for this experiment.
 RFSim and Data2G stay read-only.
 
+### As implemented (step 2, HF)
+
+- `phonelink/loss_trace.py` calls Data2G directly (`modem.modulate`,
+  `hfchannel.apply_channel`, `modem.receive` + `decode_received`) rather
+  than going through RFSim's `data2g_bridge`, which only wraps Data2G's
+  channel. Unit of loss = Data2G **codeword**; a trace records burst
+  acquisition and per-codeword CRC (checked against the sent payload).
+  Codeword 0 is a control stand-in, sent but not required.
+- Replay packs PL4 packets with Data2G's own `kisslink.pack_frames` and
+  recovers with `unpack_frames`, so packet loss follows the real
+  broadcast framing (a failed codeword loses every frame it touches).
+- **MTU = codeword payload − 3** (`loss_trace.best_mtu`): one PL4 packet
+  per codeword, so one codeword loss = one packet loss and RS parity maps
+  onto codeword erasures. qpsk-r1/2: 116 B payload, MTU 113.
+- **SNR convention:** Data2G's hfchannel, average TX power vs noise in
+  **2500 Hz**. RADE quotes 3000 Hz; Data2G SNR = RADE SNR + 0.8 dB for the
+  same signal and noise density. Convert before comparing thresholds.
+- Simplifications, stored in every trace: plain decode (no group CRC
+  masks, DUP control or arq.phy DD rescue, so slightly pessimistic); one
+  fading realization per burst (one burst per utterance); CFO uniform
+  ±50 Hz and 20 ppm sample clock, as Data2G's bulk study.
+- Sweep: `scripts/pl4_loss_sweep.py` (cache in `demo/pl4/traces/`,
+  report JSON in `demo/pl4/`). Tests need Data2G on the path:
+  `PYTHONPATH=.:/storage5/dev/rfsim:/storage5/dev/Data2G pytest -q`
+  (`tests/test_loss_trace.py` skips without it).
+- Not yet: VHF/FM (Data2G `DATA2G_PROFILE=fm` + `fmchannel`), slow fading
+  continuous across several bursts, real control-codeword masks.
+
 ## Audio and evaluation
 
 - Speech: LJSpeech (already supported by `scripts/prepare_open_speech.py`)
