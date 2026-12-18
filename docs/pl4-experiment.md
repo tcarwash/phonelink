@@ -1,0 +1,155 @@
+# PL4 experiment: buffered speech tokens vs. RADE (draft)
+
+Branch: `exp/pl4`. Status: **design draft, nothing implemented yet.**
+Offline desktop experiment only. Nothing here goes into K6 firmware,
+`ag7su-blowfang`, Flux, Data2G or RFSim, and nothing is transmitted.
+
+## Intent
+
+Speech -> learned sub-phonetic tokens -> RF -> matching decoder -> speech.
+No words, transcripts or ASR anywhere on the send or receive path.
+Degradation should be graceful: a damaged span should still sound like the
+right *kind* of sound, and a receiver may use surrounding context to fill a
+short gap. Real-time streaming is not required; buffering a whole
+utterance (seconds) is acceptable, especially on HF.
+
+## Prior art this must beat: FreeDV RADE
+
+RADE (Rowe & Valin, arXiv:2505.06671) already sends continuous latents
+derived from vocoder features (spectrum, pitch, voicing) straight onto an
+OFDM waveform, trained with an HF channel in the loop, decoded with FARGAN.
+It is the speech counterpart of SSTVAE (SSTVAE's README credits it). A
+BBFM variant for VHF/UHF FM radios exists (arXiv:2509.17286).
+
+So the latent contender (old "D") is **RADE itself**, not a new model.
+Phonelink's distinct claim must be one of:
+
+1. **Reach through delay:** buffering + cross-packet parity + repeats get
+   intelligible speech through SNR/fading where RADE (real-time) fails.
+2. **Tokens are data:** relayable, store-and-forward, loggable, carried by
+   Data2G broadcast groups. Analog latents can't be re-relayed losslessly.
+3. **Context infill:** a receiver model fills masked token spans.
+
+If C does not beat RADE on (1) at an acceptable latency, or offer (2) as a
+real use case, stop and use RADE.
+
+## Channel model: erasures, not bit errors
+
+Data2G codewords already carry CRC-16/24/32 (`data2g/codes.py`) and the
+broadcast group key is a CRC mask (`docs/broadcast.md`). Corrupt codewords
+are dropped, so PL4 sees **lost packets, not flipped bits**. Consequences:
+
+- PL4 carries no CRC and no magic; Data2G does sync and integrity.
+- Gray-coded / bit-topology token layouts buy nothing on this path.
+  Graceful degradation comes from parity and the decoder's infill, and
+  from RADE where bit-level softness is wanted.
+- Callsign/session identity stays in Data2G metadata (`FROM`), never in
+  tokens (unchanged repo rule).
+
+## PL4 packet (inside a Data2G `PHONELINK` broadcast frame)
+
+Every packet, 4 bytes:
+
+| Byte | Field |
+|---|---|
+| 0 | bits 7-6 version (1), bit 5 START, bit 4 END, bit 3 PARITY, bits 2-0 reserved (0) |
+| 1 | utterance ID, mod 256 |
+| 2 | packet index in utterance: data 0..k-1, parity k..k+m-1 |
+| 3 | k = number of data packets in the utterance (1..255) |
+
+Utterance descriptor, prepended to the payload of data packet 0 **and**
+repeated in the last data packet (so one loss can't hide it), also
+recoverable through parity: codec tag (2 B), m parity count (1 B), codec
+frame count (2 B).
+
+Compare: 13 B (v1) and ~16 B (Gemini draft) per packet. Open question:
+whether k needs to be in every packet or only in the descriptor.
+
+### Silence (DTX) instead of an erasure map
+
+The sender can't know what the receiver lost, so it never sends an
+erasure map. Instead each codec defines an explicit silence-run symbol:
+missing packet index = RF loss; silence symbol = intentional quiet.
+PAV2-F: unit index 63 is reserved as "silence run", the low 12 bits hold
+the frame count; codebooks used with PAV2-F have at most 63 entries.
+
+### Cross-packet parity
+
+Data packets are padded to equal length; m parity packets are a
+systematic Reed-Solomon erasure code over GF(256) across the k packets.
+Any k of k+m received packets recover the utterance exactly. Fits
+one-to-many broadcast (no ARQ needed). m is chosen per band/profile and
+counted in airtime.
+
+### Receiver
+
+Buffer per utterance ID until END + timeout (HF: up to ~8 s after last
+packet; VHF: short). After parity recovery, unrecovered spans go to the
+decoder as `[GAP, n_frames]`. Never join frames across a gap. Any span the
+decoder fills in is **marked as reconstructed** in output metadata and
+the UI; a confident fill that invents a wrong callsign is worse than an
+audible gap.
+
+## Contenders
+
+| ID | What | Role |
+|---|---|---|
+| A | v3 radio-word packets (oracle/ASR text) | reference ceiling for callsigns; not a gate |
+| B | PAV2-F: packed 450/900 bps LPC units in PL4 | **baseline to beat** |
+| C | FSQ tokens over vocoder features, infill decoder, FARGAN synthesis, in PL4 | the experiment |
+| D | RADE (HF), RADE BBFM (VHF) on its own waveform | prior art to beat |
+
+C details: finite scalar quantization (ordered levels per dimension) over
+the same feature family RADE uses (cepstrum/LPC, pitch, voicing). Optional
+training-only auxiliary loss from `preliminary_alignment` labels so a
+coarse dimension tracks manner (plosive/fricative/nasal/vowel/silence).
+Decoder: masked-span infill model -> features -> FARGAN. Training data
+with random span masking and Data2G loss traces.
+
+## Test harness
+
+Two stages, so codec changes don't re-run the modem:
+
+1. **Loss traces:** for each Data2G mode x RFSim profile x SNR x seed,
+   send numbered packets through Data2G's real modem via RFSim's
+   `data2g_bridge` (HF fading presets: `nvis-d`, `mpp`; VHF FM via
+   Data2G `FmChannel` conditions: `static` as line-of-sight,
+   `mobile-urban`) and record which arrived. Store as JSON
+   with RFSim/Data2G commit SHAs, profile, SNR, seed, mode, payload size,
+   airtime.
+2. **Replay:** apply traces to each contender's PL4 packets, recover,
+   decode, render audio. RADE (D) instead runs end-to-end through RFSim at
+   matched SNR, since it has its own waveform. Compare at equal SNR and
+   report airtime and latency for every point.
+
+The toy DBPSK in `rfsim_bridge.py` is not used for this experiment.
+RFSim and Data2G stay read-only.
+
+## Audio and evaluation
+
+- Speech: LJSpeech (already supported by `scripts/prepare_open_speech.py`)
+  plus a multi-speaker VCTK split (`scripts/prepare_vctk_eval.py`) so the
+  test speakers are unseen; optional private workbench clips, local only.
+- Pre-codec stage: clean, and `rfsim.k6_mic.k6_gp0_pcm` + 300-2700 Hz.
+- Ham phrase set: callsigns, RST reports, digits, Q-codes, short QSO lines.
+- Callsign/digit items: listener **types what they heard**; score exact
+  match. Other items: blind A/B with a reference anchor, randomized order.
+- STOI, frame-edge jump, clipping, optional local ASR WER/CER: screening
+  only.
+
+## Gates
+
+- C advances past B only if it wins on degraded callsign exact-match and
+  intelligibility at equal or lower airtime.
+- C is worth continuing past D only if it holds intelligibility at an
+  SNR/profile where RADE has failed, with latency stated, or delivers a
+  store-and-forward/relay use case RADE can't.
+
+## Steps
+
+1. PL4 pack/unpack + RS erasure parity + PAV2-F, with tests (no RF).
+2. Data2G loss-trace generator and replay harness.
+3. B and A through the harness; first numbers.
+4. RADE built locally (`build/radae`, gitignored) and run through RFSim at
+   the same SNR points.
+5. C: FSQ tokenizer + infill decoder + FARGAN, trained locally (ROCm).
