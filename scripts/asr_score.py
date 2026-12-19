@@ -56,7 +56,19 @@ def main(argv=None):
     model = WhisperModel("base.en", device="cpu", compute_type="int8", cpu_threads=4,
                          local_files_only=True)
     items = json.load(open(argv[0]))
-    for it in items:
+    # Resume: reuse results already in the output file (written every 10 items).
+    done = {}
+    try:
+        done = {d["id"]: d for d in json.load(open(argv[1])) if "wer" in d}
+    except (OSError, ValueError):
+        pass
+    for n, it in enumerate(items, 1):
+        if it["id"] in done:
+            it.update(done[it["id"]])
+            continue
+        if n % 10 == 0:
+            json.dump([x for x in items if "wer" in x], open(argv[1], "w"))
+            print(f"{n}/{len(items)}", flush=True)
         # Two transcripts per file, best kept, the same rule for every system:
         # without VAD Whisper can hallucinate long text in trailing silence
         # (seen on a clean LJSpeech source); with VAD it can drop buzzy
@@ -64,11 +76,13 @@ def main(argv=None):
         # two is optimistic for everyone alike.
         best = None
         for vad in (False, True):
-            # Default temperature fallback (it rejects repetition loops) plus
-            # Whisper's own guard against hallucinated text in long silences.
+            # Default temperature fallback (it rejects repetition loops); cap
+            # per 30 s window (clips are ~30 words) so garbled audio can't
+            # loop for minutes. Word timestamps / hallucination_silence_threshold
+            # were tried and dropped: ~10x slower on CPU for no gain here.
             segments, _ = model.transcribe(it["wav"], language="en", beam_size=5,
                                            condition_on_previous_text=False, vad_filter=vad,
-                                           word_timestamps=True, hallucination_silence_threshold=1.0)
+                                           max_new_tokens=128)
             hyp = " ".join(s.text.strip() for s in segments)
             score = min(wer(normalize(it["ref"]), normalize(hyp)), 1.0)
             if best is None or score < best[0]:

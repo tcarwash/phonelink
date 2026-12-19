@@ -57,8 +57,12 @@ def pick_clips(n: int) -> list[tuple[str, str]]:
 
 def _rade_job(args):
     clip, iq_path, ch, snr, seed, out = args
+    side = Path(str(out) + ".acq")
+    if Path(out).exists() and Path(out).stat().st_size > 44:   # resumed: decoded earlier
+        return out, (side.read_text() == "1") if side.exists() else None
     iq = np.fromfile(iq_path, dtype=np.complex64)
     info = rb.rx(rb.channel(iq, ch, snr, seed), out, threads=1)
+    side.write_text("1" if info["acquired"] else "0")
     return out, info["acquired"]
 
 
@@ -103,11 +107,16 @@ def main(argv=None):
         add("source", clip, ref, "-", None, 0, src, 0.0, speech_s)
         lead = wavdir / f"{clip}_lead.wav"
         subprocess.run(["sox", str(src), "-r", "16000", "-c", "1", str(lead), "pad", "1@0"], check=True)
-        iq = rb.tx_iq(lead, wavdir / f"{clip}_rade_tx.f32", threads=4)
-        np.asarray(iq, dtype=np.complex64).tofile(wavdir / f"{clip}_rade_iq.c64")
+        iq_file = wavdir / f"{clip}_rade_iq.c64"
+        if iq_file.exists():                     # resumed: RADE tx is deterministic
+            iq = np.fromfile(iq_file, dtype=np.complex64)
+        else:
+            iq = rb.tx_iq(lead, wavdir / f"{clip}_rade_tx.f32", threads=4)
+            np.asarray(iq, dtype=np.complex64).tofile(iq_file)
         rade_air = len(iq) / rb.FS
         clean = wavdir / f"{clip}_rade_clean.wav"
-        rb.rx(rb.channel(iq, "awgn", 100.0, 0), clean, threads=4)
+        if not clean.exists():
+            rb.rx(rb.channel(iq, "awgn", 100.0, 0), clean, threads=4)
         add("RADE V2", clip, ref, "clean", None, 0, clean, rade_air, speech_s)
         for ch in args.channels:
             for snr in args.snr:
@@ -169,9 +178,16 @@ def main(argv=None):
     summarize(out)
 
 
-def score(out: Path, shards: int = 3):
-    """Run asr_score.py in `shards` parallel voice-venv processes and merge."""
-    items = json.load(open(out / "items.json"))
+def score(out: Path, shards: int = 3, b_seeds: int = 1):
+    """Run asr_score.py in `shards` parallel voice-venv processes and merge.
+
+    B over the channel is scored on its first `b_seeds` seeds only: its WER
+    sits at the codec's clean floor on every channel, and B renders are the
+    slow ones to transcribe. RADE is scored on every seed.
+    """
+    meta = json.load(open(out / "meta.json"))
+    items = [it for it in json.load(open(out / "items.json"))
+             if not (meta[it["id"]]["system"].startswith("B r") and meta[it["id"]]["seed"] >= b_seeds)]
     voice = ROOT / ".voice-venv/bin/python"
     procs = []
     for k in range(shards):
@@ -231,6 +247,9 @@ def summarize(out: Path):
 
 if __name__ == "__main__":
     if len(sys.argv) > 2 and sys.argv[1] == "--summarize":
+        summarize(Path(sys.argv[2]))
+    elif len(sys.argv) > 2 and sys.argv[1] == "--score":      # rescore existing renders
+        score(Path(sys.argv[2]))
         summarize(Path(sys.argv[2]))
     else:
         main()
