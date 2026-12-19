@@ -247,6 +247,46 @@ airtime); plain decode (pessimistic); wide modes use ~1200 Hz.
   SNR/profile where RADE has failed, with latency stated, or delivers a
   store-and-forward/relay use case RADE can't.
 
+### Measured head-to-head: RADE V2 vs B, same HF channel (2026-12-19)
+
+`scripts/rade_vs_pav2f.py` (phonelink 39c2ba3, Data2G 65ef62d0, RADE
+drowe67/radae d0ab895, V2 model 250725 + 250725a_ml_sync). Same 8 LJSpeech
+clips (23-31 words), same Data2G hfchannel presets, SNR convention (2500 Hz),
+clock offset and seeds for both. RADE CFO +-25 Hz (its own test range; it
+acquires within +-50 Hz), 1 s silence lead for acquisition counted as
+airtime. B = PAV2-F 40 ms on qpsk-r1/5, one burst. Scoring: local
+faster-whisper base.en, WER vs LJSpeech text, best of VAD / no-VAD
+transcripts, max 128 tokens per window. RADE: 3 seeds (24 per cell); B
+over the channel: seed 0 (8 per cell) since it sits at its codec floor.
+
+Floors: source 6%, RADE on a clean channel 6%, **B codec alone 78%**.
+Airtime per second of speech: RADE 1.10, B 2.07.
+
+| Mean WER | -6 | -4 | -2 | 0 | 2 | 4 | 6 dB |
+|---|---|---|---|---|---|---|---|
+| RADE AWGN | 76% | 39% | 16% | 11% | 10% | 8% | 7% |
+| RADE mpp | 91% | 75% | 48% | 30% | 23% | 15% | 12% |
+| RADE mps | 84% | 71% | 48% | 31% | 18% | 12% | 10% |
+| RADE nvis-d | 97% | 95% | 93% | 92% | 84% | 83% | 78% |
+| B r1/5 mpp | 98% | 77% | 77% | 77% | 78% | 77% | 78% |
+| B r1/5 nvis-d | 100% | 97% | 78% | 80% | 78% | 78% | 77% |
+
+- The harness reproduces RADE's published V2 thresholds within about a dB:
+  30% WER near -4 dB AWGN / 0 dB mpp here, i.e. -4.8 / -0.8 dB in RADE's
+  3000 Hz convention vs published -5 / -2 dB (different ASR).
+- RADE fails on nvis-d at every tested SNR (7 ms echo > its 4 ms cyclic
+  prefix); B's transport on qpsk-r1/5 still delivers there at -2 dB.
+- B holds its codec floor down to -4 dB on mpp/AWGN, i.e. its transport is
+  fine where RADE is already at 48-75% WER, but the PAV2 codec itself is
+  unintelligible to ASR (78% clean). **The codec is the blocker, not the
+  link.**
+- Conclusion for C: needs RADE-class speech quality at <= ~300-500 bps
+  (qpsk-r1/5 or r1/3). Route: quantize the same features RADE uses (FARGAN
+  features from `lpcnet_demo -features`) and synthesize with FARGAN.
+
+Listening samples (one clip, mpp, -4..6 dB, both systems):
+`demo/rade/compare/listen/` on tyler-ldesktop.
+
 ## Voice packs and watermarking (future)
 
 Not part of the A/B experiment; depends on C working first. PC receivers
