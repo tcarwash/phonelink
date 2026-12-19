@@ -184,6 +184,49 @@ wider bandwidth (~1200 vs ~820 Hz). Metrics differ (transport completeness
 vs WER), so this only says B on qpsk-r1/2 is not competitive on reach;
 it is not a measured head-to-head. Step 4 runs RADE on the same channel.
 
+### Delay for reach: code rate and second bursts (2026-12-18)
+
+`scripts/pl4_loss_sweep.py --schemes inburst:0 split:0.5 split:1 repeat`,
+four modes, 6 clips x 6 seeds = 36 utterances per cell, SNR -4..6 dB in
+2 dB steps; summary by `scripts/pl4_summarize.py demo/pl4/sweep2-*.json`.
+SNR where >= 90% of utterances arrive complete (Data2G 2500 Hz convention),
+and airtime per second of speech:
+
+| Mode (payload rate) | Scheme | mpp | mps | nvis-d | air |
+|---|---|---|---|---|---|
+| qpsk-r1/2 (806 bps) | one burst | 4 | 4 | > 6 | 1.12 |
+| qpsk-r1/2 | + repeat burst | 4 | 4 | > 6 | 2.24 |
+| qpsk-r1/3 (528 bps) | one burst | 2 | 4 | 4 | 1.42 |
+| qpsk-r1/3 | + repeat burst | 0 | 0 | 2 | 2.85 |
+| qpsk-r1/5 (319 bps) | one burst | -2 | -2 | 0 | 2.33 |
+| qpsk-r1/5 | + repeat burst | <= -4 | -2 | -2 | 4.67 |
+| n10-qpsk-r1/2 (333 bps, ~500 Hz) | one burst | 0 | 2 | > 6 | 2.21 |
+| n10-qpsk-r1/2 | + repeat burst | 0 | 0 | 2 | 4.42 |
+
+Findings:
+
+- **Code rate is the main lever.** qpsk-r1/5 vs r1/2: about 6 dB on mpp
+  for about 2.1x the airtime.
+- **A second burst adds about 2 dB more** at double the airtime, when its
+  fading is independent of the first.
+- **split:1 (RS parity burst) == repeat; split:0.5 ~= nothing.** Bursts
+  are near all-or-nothing, so parity only helps when it can stand in for a
+  whole lost burst. Plain repetition is as good and simpler; RS parity may
+  still matter with many short bursts or a continuous channel.
+- Fixed cost per burst is ~0.8 s; each codeword is 1.15 s (1.44 s n10).
+- In RADE's 3000 Hz convention (subtract 0.8 dB), B on qpsk-r1/5 reaches
+  its delivery threshold on mpp near -2.8 dB at 2.3x real-time airtime,
+  and below -4.8 dB at 4.7x with a repeat burst. RADE V2's published MPP
+  threshold is -2 dB for 30% WER in real time at ~820 Hz. So in *transport*
+  terms, trading delay for reach can match or pass RADE on mpp; whether the
+  speech is intelligible there depends on the codec (B is a robotic LPC
+  baseline), which is what C and the listening tests must show.
+
+Caveats: 36 utterances per cell (one utterance = 2.8%), 2 dB steps;
+second bursts use an independent fading draw (optimistic on slow mps
+unless bursts are spaced several seconds apart; gap not counted in
+airtime); plain decode (pessimistic); wide modes use ~1200 Hz.
+
 ## Audio and evaluation
 
 - Speech: LJSpeech (already supported by `scripts/prepare_open_speech.py`)
