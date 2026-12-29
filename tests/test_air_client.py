@@ -24,9 +24,11 @@ from phonelink.air_proto import (
     VoiceActorBurst,
     pack_acoustic_block,
     pack_ipa_inner,
+    pack_ipa_inner_v2,
     pack_voice_actor_packets,
     unpack_acoustic_packets,
     unpack_ipa_inner,
+    unpack_ipa_inner_v2,
 )
 from phonelink.paths import find_codec_checkpoints, find_prior_checkpoints
 
@@ -121,6 +123,34 @@ def test_voice_actor_huffman_ipa_and_loopback_reassembly():
     tr.send_frames(pkts)
     assert len(received) == 1 and isinstance(received[0], VoiceActorBurst)
     assert received[0].ipa_ids == ids and received[0].from_call == "W1AW"
+
+
+def test_voice_actor_bigram_v2_roundtrip_and_savings():
+    # Include common symbols plus a rare/unseen symbol (200) to exercise ESC path
+    ids = [
+        156, 53, 51, 54, 57, 16, 61, 102, 53, 61, 175, 16,
+        85, 70, 177, 87, 125, 147, 16, 62, 50, 86, 16, 56, 43, 62, 16, 200,
+    ] * 3
+    v1 = pack_ipa_inner(ids, tempo_code=2)
+    v2 = pack_ipa_inner_v2(ids, tempo_code=2)
+    got_ids, got_tc = unpack_ipa_inner_v2(v2)
+    assert got_ids == ids and got_tc == 2
+    assert len(v2) < len(v1)
+
+
+def test_soft_chase_accumulator_combines_and_expires():
+    from phonelink.soft_rx_tap import SoftChaseAccumulator
+
+    acc = SoftChaseAccumulator(ttl_s=10.0)
+    a = np.ones((2, 16), dtype=np.float32) * 1.5
+    b = np.ones((2, 16), dtype=np.float32) * 2.0
+    c1, s1 = acc.push_and_sum("n10-qpsk-r1/5", 2, a, now=100.0)
+    assert c1 == 1 and np.allclose(s1, a)
+    c2, s2 = acc.push_and_sum("n10-qpsk-r1/5", 2, b, now=105.0)
+    assert c2 == 2 and np.allclose(s2, a + b)
+    # After TTL expiry, starts fresh
+    c3, s3 = acc.push_and_sum("n10-qpsk-r1/5", 2, b, now=120.0)
+    assert c3 == 1 and np.allclose(s3, b)
 
 
 def test_models_dir_env_discovery(tmp_path, monkeypatch):

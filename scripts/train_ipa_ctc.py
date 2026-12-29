@@ -68,8 +68,13 @@ class CausalIPACTCEncoder(nn.Module):
         ])
         self.out_norm = nn.LayerNorm(hidden)
         self.head = nn.Linear(hidden, vocab_size + 1)  # 0 = CTC blank
+        self.whisper_head: nn.Linear | None = None
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
+    def attach_whisper_head(self, whisper_dim: int = 96) -> None:
+        """Training-only 50 Hz Whisper feature distillation head (zero inference cost)."""
+        self.whisper_head = nn.Linear(self.hidden, whisper_dim)
+
+    def forward(self, x: torch.Tensor, *, return_hidden: bool = False):
         """x: (B, T, 20) 100 Hz -> log_probs: (T_out, B, vocab+1) for CTCLoss."""
         h = x.transpose(1, 2)  # (B, 20, T)
         h = F.silu(self.conv1(F.pad(h, (2, 0))))
@@ -77,8 +82,12 @@ class CausalIPACTCEncoder(nn.Module):
         h = self.in_norm(h.transpose(1, 2))
         for blk in self.blocks:
             h = blk(h)
-        logits = self.head(self.out_norm(h))  # (B, T_out, V+1)
-        return F.log_softmax(logits, dim=-1).transpose(0, 1)  # (T_out, B, V+1)
+        h = self.out_norm(h)
+        logits = self.head(h)  # (B, T_out, V+1)
+        lp = F.log_softmax(logits, dim=-1).transpose(0, 1)  # (T_out, B, V+1)
+        if return_hidden:
+            return lp, h
+        return lp
 
 
 def levenshtein(a: list[int], b: list[int]) -> int:
@@ -109,7 +118,7 @@ def ctc_greedy_decode(log_probs_t_b_v: torch.Tensor) -> list[list[int]]:
     return out
 
 
-def load_split(feat_npz: Path, ipa_npz: Path, kitten_to_cls: dict[int, int] | None = None):
+def load_split(feat_npz: Path, ipa_npz: Path, kitten_to_cls: dict[int, int] | None = None, whisper_npz: Path | None = None):
     df = np.load(feat_npz, allow_pickle=True)
     di = np.load(ipa_npz, allow_pickle=True)
     feats = df["feats"]
@@ -119,6 +128,13 @@ def load_split(feat_npz: Path, ipa_npz: Path, kitten_to_cls: dict[int, int] | No
     vocab = di["vocab"]
     if kitten_to_cls is None:
         kitten_to_cls = {int(k): i + 1 for i, k in enumerate(vocab)}
+
+    w_arr = None
+    w_off = None
+    if whisper_npz is not None and whisper_npz.is_file():
+        dw = np.load(whisper_npz, allow_pickle=True, mmap_mode="r")
+        w_arr = dw["whisper"]
+        w_off = dw["offsets"]
 
     items = []
     n = len(foff) - 1
@@ -132,12 +148,15 @@ def load_split(feat_npz: Path, ipa_npz: Path, kitten_to_cls: dict[int, int] | No
         tgt = [kitten_to_cls[int(k)] for k in ipa[i_s:i_e] if int(k) in kitten_to_cls]
         if len(tgt) < 2 or (fl // 2) < len(tgt):
             continue
-        items.append((feats[f_s:f_e], np.asarray(tgt, dtype=np.int64)))
-    return items, vocab, kitten_to_cls
+        if w_arr is not None and w_off is not None and i + 1 < len(w_off):
+            items.append((feats[f_s:f_e], np.asarray(tgt, dtype=np.int64), (int(w_off[i]), int(w_off[i + 1]))))
+        else:
+            items.append((feats[f_s:f_e], np.asarray(tgt, dtype=np.int64), None))
+    return items, vocab, kitten_to_cls, w_arr
 
 
-def collate(batch, device: torch.device):
-    raw_max_t = max(len(x) for x, _ in batch)
+def collate(batch, device: torch.device, w_arr=None):
+    raw_max_t = max(len(x) for x, _, _ in batch)
     # Fixed length buckets prevent ROCm MIOpen variable-length kernel recompiles!
     buckets = (400, 800, 1200, 1600)
     max_t = next((b for b in buckets if b >= raw_max_t), (raw_max_t + 1) // 2 * 2)
@@ -146,19 +165,30 @@ def collate(batch, device: torch.device):
     in_lens = np.zeros(B, dtype=np.int64)
     tgts = []
     tgt_lens = np.zeros(B, dtype=np.int64)
-    for b, (x, y) in enumerate(batch):
+    max_out = (max_t + 1) // 2
+    ws = None
+    w_mask = None
+    if w_arr is not None:
+        ws = np.zeros((B, max_out, w_arr.shape[1]), dtype=np.float32)
+        w_mask = np.zeros((B, max_out), dtype=np.float32)
+    for b, (x, y, w_span) in enumerate(batch):
         xs[b, :len(x)] = x
-        in_lens[b] = max(1, (len(x) + 1) // 2)
+        in_lens[b] = min(max(1, (len(x) + 1) // 2), max_out)
         tgts.append(y)
         tgt_lens[b] = len(y)
-    # Clamp input lengths safely to actual conv output length
-    max_out = (max_t + 1) // 2
-    in_lens = np.minimum(in_lens, max_out)
+        if ws is not None and w_span is not None:
+            ws_s, ws_e = w_span
+            wl = min(ws_e - ws_s, int(in_lens[b]), max_out)
+            if wl > 0:
+                ws[b, :wl] = np.asarray(w_arr[ws_s:ws_s + wl], dtype=np.float32)
+                w_mask[b, :wl] = 1.0
+    out_w = (torch.from_numpy(ws).to(device), torch.from_numpy(w_mask).to(device)) if ws is not None else None
     return (
         torch.from_numpy(xs).to(device),
         torch.from_numpy(in_lens),
         torch.from_numpy(np.concatenate(tgts)),
         torch.from_numpy(tgt_lens),
+        out_w,
     )
 
 
@@ -176,6 +206,9 @@ def main():
     ap.add_argument("--lr", type=float, default=1.5e-3)
     ap.add_argument("--eval-every", type=int, default=1000)
     ap.add_argument("--seed", type=int, default=42)
+    ap.add_argument("--whisper-npz", type=Path, default=None, help="Optional 50 Hz Whisper PCA target npz for training-only distillation")
+    ap.add_argument("--whisper-weight", type=float, default=0.4)
+    ap.add_argument("--aug-noise", type=float, default=0.05, help="Gaussian feature noise std during training")
     args = ap.parse_args()
 
     random.seed(args.seed)
@@ -184,13 +217,16 @@ def main():
     dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     args.out.mkdir(parents=True, exist_ok=True)
 
-    train_items, vocab, k2c = load_split(args.train_feat, args.train_ipa)
-    valid_items, _, _ = load_split(args.valid_feat, args.valid_ipa, kitten_to_cls=k2c)
-    print(f"Loaded {len(train_items)} train / {len(valid_items)} valid utterances | vocab={len(vocab)}", flush=True)
+    train_items, vocab, k2c, w_arr = load_split(args.train_feat, args.train_ipa, whisper_npz=args.whisper_npz)
+    valid_items, _, _, _ = load_split(args.valid_feat, args.valid_ipa, kitten_to_cls=k2c)
+    print(f"Loaded {len(train_items)} train / {len(valid_items)} valid utterances | vocab={len(vocab)} | whisper={w_arr is not None}", flush=True)
 
     model = CausalIPACTCEncoder(
         in_dim=20, hidden=args.hidden, layers=args.layers, vocab_size=len(vocab),
-    ).to(dev)
+    )
+    if w_arr is not None:
+        model.attach_whisper_head(int(w_arr.shape[1]))
+    model = model.to(dev)
     n_params = sum(p.numel() for p in model.parameters())
     print(f"CausalIPACTCEncoder: {n_params:,} params on {dev}", flush=True)
 
@@ -207,10 +243,23 @@ def main():
     for step in range(1, args.steps + 1):
         model.train()
         batch = random.sample(train_items, args.batch)
-        x, in_lens, tgts, tgt_lens = collate(batch, dev)
+        x, in_lens, tgts, tgt_lens, w_pack = collate(batch, dev, w_arr=w_arr)
+        if args.aug_noise > 0:
+            x = x + torch.randn_like(x) * args.aug_noise
         opt.zero_grad(set_to_none=True)
-        lp = model(x)
-        loss = ctc(lp, tgts, in_lens, tgt_lens)
+        if w_pack is not None and model.whisper_head is not None:
+            lp, h = model(x, return_hidden=True)
+            loss_ctc = ctc(lp, tgts, in_lens, tgt_lens)
+            w_tgt, w_mask = w_pack
+            w_pred = model.whisper_head(h)
+            mse = ((w_pred - w_tgt) ** 2).mean(dim=-1)
+            cos = 1.0 - F.cosine_similarity(w_pred, w_tgt, dim=-1, eps=1e-6)
+            denom = w_mask.sum().clamp_min(1.0)
+            loss_w = ((mse + 0.5 * cos) * w_mask).sum() / denom
+            loss = loss_ctc + args.whisper_weight * loss_w
+        else:
+            lp = model(x)
+            loss = ctc(lp, tgts, in_lens, tgt_lens)
         loss.backward()
         nn.utils.clip_grad_norm_(model.parameters(), 1.0)
         opt.step()
@@ -223,10 +272,10 @@ def main():
             with torch.inference_mode():
                 for s in range(0, len(eval_subset), 24):
                     vb = eval_subset[s:s + 24]
-                    vx, vin, _, _ = collate(vb, dev)
+                    vx, vin, _, _, _ = collate(vb, dev)
                     vlp = model(vx)
                     preds = ctc_greedy_decode(vlp)
-                    for pr, (_, gt) in zip(preds, vb):
+                    for pr, (_, gt, _) in zip(preds, vb):
                         gt_l = gt.tolist()
                         tot_ed += levenshtein(pr, gt_l)
                         tot_ref += len(gt_l)

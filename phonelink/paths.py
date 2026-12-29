@@ -84,8 +84,10 @@ def find_prior_checkpoints() -> dict[int, Path]:
 
 
 def find_ipa_ctc_checkpoint() -> Path | None:
-    """Discover optional direct causal CTC phoneme encoder checkpoint (`ipa-ctc-stream-v1`)."""
+    """Discover optional direct causal CTC phoneme encoder checkpoint (prefers v2 Whisper-distilled)."""
     return _first_existing([
+        "ipa-ctc-stream-v2-whisper.pt",
+        "ipa-ctc-stream-v2-whisper/best.pt",
         "ipa-ctc-stream-v1.pt",
         "ipa-ctc-stream-v1/best.pt",
     ])

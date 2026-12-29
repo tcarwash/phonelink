@@ -164,6 +164,7 @@ def rescue_phonlink_burst_audio(
     prior_net: MultiDimTokenPriorNet | None = None,
     prior_dims: int = 6,
     priors_by_dims: dict[int, MultiDimTokenPriorNet] | None = None,
+    chase_acc: "SoftChaseAccumulator | None" = None,
     device: torch.device | str = "cpu",
     rounds: int = 4,
 ) -> SoftRescueResult | None:
@@ -239,6 +240,14 @@ def rescue_phonlink_burst_audio(
             codes, ldpc, spec, soft_all[ds:], cw_indices=idx_arr, crc_masks=m_arr,
         )
         std_c = int(ok.sum())
+        if not ok.all() and chase_acc is not None:
+            cnt, soft_sum = chase_acc.push_and_sum(spec.name, n_data, soft_all[ds:])
+            if cnt >= 2:
+                cpays, cok, cpost, cext, cch = _ldpc_decode_masked(
+                    codes, ldpc, spec, soft_sum, cw_indices=idx_arr, crc_masks=m_arr,
+                )
+                if int(cok.sum()) > std_c:
+                    pays, ok, post, ext, ch_i = cpays, cok, cpost, cext, cch
         if not ok.any():
             bp = np.broadcast_to(boot_prior_row, (n_data, spec.k)).copy()
             if n_data <= 127:
@@ -353,6 +362,39 @@ def rescue_phonlink_burst_audio(
     )
 
 
+class SoftChaseAccumulator:
+    """Combines soft LLRs across repeated weak-signal bursts (e.g. 2x Voice-Actor 0x63).
+
+    Accumulates exact coded-bit soft LLR matrices per `(spec_name, n_data)` over a
+    bounded TTL window without modifying Data2G. Only payloads passing Data2G's
+    exact `PHONELINK` group CRC-16/32 masks are emitted (zero false accepts).
+    """
+
+    def __init__(self, ttl_s: float = 30.0):
+        self.ttl_s = float(ttl_s)
+        self._entries: dict[tuple[str, int], tuple[float, int, np.ndarray]] = {}
+
+    def push_and_sum(self, spec_name: str, n_data: int, soft_data: np.ndarray, *, now: float | None = None) -> tuple[int, np.ndarray]:
+        t = time.time() if now is None else float(now)
+        arr = np.asarray(soft_data, dtype=np.float32)
+        stale = [k for k, (ts, _, _) in self._entries.items() if (t - ts) > self.ttl_s]
+        for k in stale:
+            self._entries.pop(k, None)
+        key = (spec_name, int(n_data))
+        prev = self._entries.get(key)
+        if prev is not None and prev[2].shape == arr.shape:
+            cnt = prev[1] + 1
+            acc = prev[2] + arr
+        else:
+            cnt = 1
+            acc = arr.copy()
+        self._entries[key] = (t, cnt, acc)
+        return cnt, acc
+
+    def clear_key(self, spec_name: str, n_data: int) -> None:
+        self._entries.pop((spec_name, int(n_data)), None)
+
+
 class SoftRxAudioTap:
     """Generic background RX audio listener (PipeWire or sounddevice @ 12 kHz)
     that rescues failed Data2G `PHONELINK` bursts without modifying Data2G."""
@@ -388,6 +430,7 @@ class SoftRxAudioTap:
         self._ring = np.zeros(0, dtype=np.float32)
         self._lock = threading.Lock()
         self._seen_keys: set[tuple[int, int]] = set()
+        self.chase_acc = SoftChaseAccumulator(ttl_s=30.0)
 
     def start(self) -> None:
         if not data2g_available():
@@ -449,6 +492,7 @@ class SoftRxAudioTap:
             try:
                 res = rescue_phonlink_burst_audio(
                     buf, group=self.group, priors_by_dims=self.priors_by_dims,
+                    chase_acc=self.chase_acc,
                 )
             except Exception as e:
                 if self.on_log:

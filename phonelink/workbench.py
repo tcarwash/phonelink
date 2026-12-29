@@ -435,6 +435,17 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             name, mime = route[path]
             raw = files("phonelink").joinpath(f"web/{name}").read_bytes()
             return self._raw(raw, mime)
+        if path == "/live-lab":
+            from .live_lab import LIVE_LAB_HTML
+            return self._raw(LIVE_LAB_HTML.encode("utf-8"), "text/html; charset=utf-8")
+        if path == "/assets/live-lab.css":
+            from .live_lab import LIVE_LAB_CSS
+            return self._raw(LIVE_LAB_CSS.encode("utf-8"), "text/css; charset=utf-8")
+        if path == "/assets/live-lab.js":
+            from .live_lab import LIVE_LAB_JS
+            return self._raw(LIVE_LAB_JS.encode("utf-8"), "application/javascript; charset=utf-8")
+        if path == "/api/live-lab/status":
+            return self._json(self.server.live_lab.status())
         if path == "/api/health":
             return self._json({"ok": True, "storage": "local", "version": 1})
         if path == "/api/prompts":
@@ -546,6 +557,8 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             data=self._request_json()
             return self._json(self.server.voice_tts.compare(
                 sid,data.get("text",""),data.get("pronunciation","letters")),202)
+        if url.path == "/api/live-lab/run":
+            return self._json(self.server.live_lab.run(self._request_json()))
         if url.path == "/api/lab/train":
             payload=self._request_json()
             return self._json(self.server.lab.start_training(
@@ -612,13 +625,15 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 pass
 
 
-def make_server(host: str, port: int, dataset_path: str | Path) -> ThreadingHTTPServer:
-    if host not in ("127.0.0.1", "localhost", "::1"):
-        raise ValueError("For security, bind only to localhost and use an SSH tunnel for remote access.")
+def make_server(host: str, port: int, dataset_path: str | Path, *, allow_remote: bool = False) -> ThreadingHTTPServer:
+    if not allow_remote and host not in ("127.0.0.1", "localhost", "::1"):
+        raise ValueError("For security, bind only to localhost and use an SSH tunnel for remote access (or pass --allow-remote).")
     server = ThreadingHTTPServer((host, port), WorkbenchHandler)
     server.store = WorkbenchStore(dataset_path)
     server.lab = LabService(server.store)
     server.voice_tts = VoiceTTSService(server.store)
+    from .live_lab import LiveLabService
+    server.live_lab = LiveLabService()
     server.daemon_threads = True
     return server
 
@@ -628,9 +643,10 @@ def main():
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=5087)
     p.add_argument("--data-dir", type=Path, default=Path.cwd() / "datasets")
+    p.add_argument("--allow-remote", action="store_true", help="Allow binding to a non-localhost interface such as 0.0.0.0")
     args = p.parse_args()
     os.umask(0o077)
-    server = make_server(args.host, args.port, args.data_dir)
+    server = make_server(args.host, args.port, args.data_dir, allow_remote=args.allow_remote)
     print(f"Phonelink training workbench: http://{args.host}:{server.server_port}/", flush=True)
     print(f"Private recordings: {server.store.base}", flush=True)
     try:

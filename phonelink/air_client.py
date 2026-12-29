@@ -805,7 +805,7 @@ class PhonelinkAirState:
             from scripts.train_ipa_ctc import CausalIPACTCEncoder
             d = torch.load(ck, map_location="cpu", weights_only=False)
             m = CausalIPACTCEncoder(**d["cfg"])
-            m.load_state_dict(d["state"])
+            m.load_state_dict(d["state"], strict=False)
             m.eval()
             self._ipa_ctc_model = m
             self._ipa_ctc_vocab = [int(v) for v in d["vocab"]]
@@ -1115,48 +1115,148 @@ class PhonelinkAirState:
         """Start a real-time streaming TX session (Acoustic OR Voice-Actor) while PTT is active."""
         self.cancel_stream_tx()
         if codec == "voice_actor_ctc":
-            self._ctc_buf: list[np.ndarray] = []
-
             class _FastCtcTx:
+                """Live clause-streaming Direct-IPA CTC TX (zero Whisper, ~224x RT)."""
+
                 def __init__(self, outer):
                     self.outer = outer
+                    self._q: queue.Queue[np.ndarray | None] = queue.Queue()
+                    self._cancel = threading.Event()
+                    self._lock = threading.Lock()
+                    self._error: Exception | None = None
                     self.samples_in = 0
+                    self.phrases_encoded = 0
+                    self.pkts_sent = 0
+                    self.wire_bytes = 0
+                    self.ipa_count = 0
+                    self._preview_pkts: list[bytes] = []
+                    self._worker = threading.Thread(target=self._run, daemon=True)
+                    self._worker.start()
+
                 def push_pcm(self, chunk):
+                    if self._cancel.is_set():
+                        return
                     arr = np.asarray(chunk, dtype=np.int16).reshape(-1)
                     if len(arr):
-                        self.outer._ctc_buf.append(arr.copy())
-                        self.samples_in += len(arr)
-                def stats(self):
-                    return {
-                        "kind": "voice_actor_ctc",
-                        "dur_s": round(self.samples_in / 16000.0, 1),
-                        "phrases": 0, "pkts_sent": 0, "wire_bytes": 0,
-                        "live_tx": live_tx, "text": "(direct IPA ~224x RT — zero Whisper)", "min_prob": 1.0,
-                    }
-                def finish(self):
-                    t0 = time.perf_counter()
-                    pcm = np.concatenate(self.outer._ctc_buf) if self.outer._ctc_buf else np.zeros(0, dtype=np.int16)
-                    self.outer._ctc_buf = []
-                    dur_s = max(len(pcm) / 16000.0, 0.1)
+                        with self._lock:
+                            self.samples_in += len(arr)
+                        self._q.put(arr.copy())
+
+                def _emit_phrase(self, pcm: np.ndarray) -> None:
+                    if len(pcm) < 3200:
+                        return
+                    rms = float(np.sqrt(np.mean((pcm.astype(np.float32) / 32768.0) ** 2)))
+                    if rms < 0.004:
+                        return
                     ipa_ids, tc = self.outer._encode_ipa_ctc_pcm16(pcm)
                     if not ipa_ids:
-                        raise RuntimeError("No speech phonemes detected on TX mic")
+                        return
                     bid = self.outer._next_burst_id()
-                    pkts = pack_voice_actor_packets(ipa_ids, tempo_code=tc, mtu=self.outer.transport.current_mtu(), burst_id=bid)
+                    pkts = pack_voice_actor_packets(
+                        ipa_ids, tempo_code=tc, mtu=self.outer.transport.current_mtu(), burst_id=bid
+                    )
                     wb = sum(len(p) for p in pkts)
-                    enc_ms = round((time.perf_counter() - t0) * 1000, 1)
-                    info = {
-                        "codec": "voice_actor_ctc", "dur_s": round(dur_s, 2),
-                        "n_pkts": len(pkts), "blocks": 1, "wire_bytes": wb,
-                        "wire_bps": round(wb * 8 / dur_s, 1), "enc_ms": enc_ms,
-                        "ipa_count": len(ipa_ids), "streamed": True, "transmitted": live_tx,
-                    }
+                    with self._lock:
+                        self.phrases_encoded += 1
+                        self.ipa_count += len(ipa_ids)
+                        if live_tx:
+                            self.pkts_sent += len(pkts)
+                            self.wire_bytes += wb
+                        else:
+                            self._preview_pkts.extend(pkts)
                     if live_tx:
                         self.outer.transport.send_frames(pkts)
-                        return [], info
-                    return pkts, info
+                        with self.outer.lock:
+                            self.outer._log("TX-VA", f"Sent Direct-IPA phrase ({len(pkts)} pkts, {wb} B, {len(ipa_ids)} syms)")
+                        self.outer._qso_log("TX", self.outer.from_call, "voice_actor_ctc", None, f"{len(pkts)}/{len(pkts)}")
+
+                def _run(self) -> None:
+                    seg_chunks: list[np.ndarray] = []
+                    seg_len = 0
+                    speech_samples = 0
+                    silence_samples = 0
+                    floor_rms = 0.008
+                    min_phrase = int(1.6 * 16000)
+                    max_phrase = int(5.0 * 16000)
+                    pause_needed = int(0.38 * 16000)
+                    try:
+                        while not self._cancel.is_set():
+                            item = self._q.get()
+                            if item is None:
+                                break
+                            f = item.astype(np.float32) / 32768.0
+                            rms = float(np.sqrt(np.mean(f * f))) if len(f) else 0.0
+                            thresh = max(0.012, floor_rms * 2.4)
+                            if rms >= thresh:
+                                speech_samples += len(item)
+                                silence_samples = 0
+                            else:
+                                floor_rms = 0.96 * floor_rms + 0.04 * rms
+                                if speech_samples > 0:
+                                    silence_samples += len(item)
+                            seg_chunks.append(item)
+                            seg_len += len(item)
+                            if speech_samples == 0 and seg_len > 6400:
+                                merged = np.concatenate(seg_chunks)[-5120:]
+                                seg_chunks = [merged]
+                                seg_len = len(merged)
+                            hit_pause = speech_samples >= 4800 and seg_len >= min_phrase and silence_samples >= pause_needed
+                            hit_max = speech_samples >= 4800 and seg_len >= max_phrase
+                            if hit_pause or hit_max:
+                                pcm = np.concatenate(seg_chunks)
+                                seg_chunks = []
+                                seg_len = 0
+                                speech_samples = 0
+                                silence_samples = 0
+                                self._emit_phrase(pcm)
+                        if not self._cancel.is_set() and seg_chunks:
+                            self._emit_phrase(np.concatenate(seg_chunks))
+                    except Exception as e:
+                        self._error = e
+
+                def stats(self):
+                    with self._lock:
+                        return {
+                            "kind": "voice_actor_ctc",
+                            "dur_s": round(self.samples_in / 16000.0, 1),
+                            "phrases": self.phrases_encoded,
+                            "pkts_sent": self.pkts_sent,
+                            "wire_bytes": self.wire_bytes,
+                            "live_tx": live_tx,
+                            "text": "(direct IPA live stream — zero Whisper)",
+                            "min_prob": 1.0,
+                        }
+
+                def finish(self):
+                    t0 = time.perf_counter()
+                    self._q.put(None)
+                    self._worker.join(timeout=30.0)
+                    enc_ms = round((time.perf_counter() - t0) * 1000, 1)
+                    if self._error is not None:
+                        raise self._error
+                    dur_s = max(self.samples_in / 16000.0, 0.1)
+                    if self.phrases_encoded == 0:
+                        raise RuntimeError("No speech phonemes detected on TX mic")
+                    if live_tx:
+                        return [], {
+                            "codec": "voice_actor_ctc", "dur_s": round(dur_s, 2),
+                            "n_pkts": self.pkts_sent, "blocks": self.phrases_encoded,
+                            "wire_bytes": self.wire_bytes,
+                            "wire_bps": round(self.wire_bytes * 8 / dur_s, 1), "enc_ms": enc_ms,
+                            "ipa_count": self.ipa_count, "streamed": True, "transmitted": True,
+                        }
+                    wb = sum(len(p) for p in self._preview_pkts)
+                    return list(self._preview_pkts), {
+                        "codec": "voice_actor_ctc", "dur_s": round(dur_s, 2),
+                        "n_pkts": len(self._preview_pkts), "blocks": self.phrases_encoded,
+                        "wire_bytes": wb, "wire_bps": round(wb * 8 / dur_s, 1), "enc_ms": enc_ms,
+                        "ipa_count": self.ipa_count, "streamed": True, "transmitted": False,
+                    }
+
                 def cancel(self):
-                    self.outer._ctc_buf = []
+                    self._cancel.set()
+                    self._q.put(None)
+                    self._worker.join(timeout=3.0)
 
             csess = _FastCtcTx(self)
             self._active_tx = csess

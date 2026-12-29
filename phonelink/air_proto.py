@@ -32,6 +32,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import heapq
 import math
+from pathlib import Path
 import time
 import numpy as np
 
@@ -39,6 +40,7 @@ MAGIC_ACOUSTIC = 0xA2
 MAGIC_ACOUSTIC_ZFREE = 0xA3  # Zero-0x00 COBS-transparent acoustic packet (enables Soft-RX Turbo-JSCD!)
 MAGIC_VOICE_ACTOR = 0x63
 MAGIC_IPA_INNER = 0x62
+MAGIC_IPA_INNER_V2 = 0x64  # Order-1 bigram range-coded IPA (~3.2 b/sym, ~42% smaller than 0x62!)
 
 GRAY = np.array([k ^ (k >> 1) for k in range(8)], dtype=np.int64)
 INV_GRAY = np.argsort(GRAY)
@@ -376,8 +378,204 @@ def unpack_ipa_inner(frame: bytes) -> tuple[list[int], int]:
     return out, tempo_code
 
 
-def pack_voice_actor_packets(ids: list[int], *, tempo_code: int, mtu: int, burst_id: int) -> list[bytes]:
-    inner = pack_ipa_inner(ids, tempo_code=tempo_code)
+def _load_ipa_bigram_v2():
+    p = Path(__file__).resolve().parent / "data" / "ipa_bigram_v2.npz"
+    if not p.is_file():
+        return None
+    d = np.load(p)
+    vocab = [int(x) for x in d["vocab"].tolist()]
+    sym_to_idx = {s: i for i, s in enumerate(vocab)}
+    bi = d["bi"].astype(np.int64)  # (V+1, V)
+    # Append ESC slot (weight 1) to every row so any unseen rare symbol encodes cleanly.
+    esc_col = np.ones((bi.shape[0], 1), dtype=np.int64)
+    freq = np.concatenate([bi, esc_col], axis=1)  # (V+1, V+1)
+    cum = np.zeros((freq.shape[0], freq.shape[1] + 1), dtype=np.int64)
+    cum[:, 1:] = np.cumsum(freq, axis=1)
+    tot = cum[:, -1]
+    return vocab, sym_to_idx, cum, tot
+
+
+_IPA_BIGRAM_V2 = _load_ipa_bigram_v2()
+
+_AC_BITS = 32
+_AC_TOP = 1 << _AC_BITS
+_AC_HALF = 1 << (_AC_BITS - 1)
+_AC_QUARTER = 1 << (_AC_BITS - 2)
+_AC_THREE_Q = 3 * _AC_QUARTER
+
+
+def pack_ipa_inner_v2(ids: list[int], tempo_code: int = 1) -> bytes:
+    """Order-1 bigram arithmetic/range-coded IPA frame (0x64): ~3.18 b/sym (~42% smaller than 0x62)."""
+    if _IPA_BIGRAM_V2 is None:
+        return pack_ipa_inner(ids, tempo_code=tempo_code)
+    vocab, sym_to_idx, cum, tot = _IPA_BIGRAM_V2
+    V = len(vocab)
+    esc_idx = V
+    bos_ctx = V
+
+    lo, hi = 0, _AC_TOP - 1
+    pending = 0
+    out_bits: list[int] = []
+
+    def _emit(bit: int) -> None:
+        nonlocal pending
+        out_bits.append(bit)
+        inv = bit ^ 1
+        while pending > 0:
+            out_bits.append(inv)
+            pending -= 1
+
+    def _enc_sym(ctx: int, sym_idx: int) -> None:
+        nonlocal lo, hi, pending
+        rng = hi - lo + 1
+        t = int(tot[ctx])
+        c_lo = int(cum[ctx, sym_idx])
+        c_hi = int(cum[ctx, sym_idx + 1])
+        hi = lo + (rng * c_hi) // t - 1
+        lo = lo + (rng * c_lo) // t
+        while True:
+            if hi < _AC_HALF:
+                _emit(0)
+                lo <<= 1
+                hi = (hi << 1) | 1
+            elif lo >= _AC_HALF:
+                _emit(1)
+                lo = (lo - _AC_HALF) << 1
+                hi = ((hi - _AC_HALF) << 1) | 1
+            elif lo >= _AC_QUARTER and hi < _AC_THREE_Q:
+                pending += 1
+                lo = (lo - _AC_QUARTER) << 1
+                hi = ((hi - _AC_QUARTER) << 1) | 1
+            else:
+                break
+
+    ctx = bos_ctx
+    raw_esc: list[int] = []
+    for tok in ids:
+        s_idx = sym_to_idx.get(int(tok))
+        if s_idx is not None:
+            _enc_sym(ctx, s_idx)
+            ctx = s_idx
+        else:
+            _enc_sym(ctx, esc_idx)
+            raw_esc.append(int(tok) & 0xFF)
+            ctx = bos_ctx
+
+    pending += 1
+    _emit(0 if lo < _AC_QUARTER else 1)
+
+    # Pack bitstream + optional raw escaped bytes at the tail (count implied by ESC symbols)
+    pad = (-len(out_bits)) % 8
+    if pad:
+        out_bits.extend([0] * pad)
+    bit_bytes = bytearray()
+    for i in range(0, len(out_bits), 8):
+        b = 0
+        for j in range(8):
+            b = (b << 1) | out_bits[i + j]
+        bit_bytes.append(b)
+    n = len(ids)
+    n_esc = len(raw_esc)
+    hdr = bytes([
+        MAGIC_IPA_INNER_V2,
+        ((tempo_code & 3) << 6) | ((n >> 8) & 0x3F),
+        n & 0xFF,
+    ])
+    # Store n_esc (1 byte) + raw_esc bytes right before arithmetic payload if any?
+    # Simpler: put raw_esc right after the 3-byte header prefixed by 1 byte n_esc only when needed?
+    # Actually 1 byte overhead for n_esc is tiny (0.5 bps) and keeps decoding trivial.
+    body = hdr + bytes([n_esc]) + bytes(raw_esc) + bytes(bit_bytes)
+    return body + bytes([_crc8(body)])
+
+
+def unpack_ipa_inner_v2(frame: bytes) -> tuple[list[int], int]:
+    """Decode a 0x64 order-1 bigram arithmetic-coded IPA frame."""
+    if _IPA_BIGRAM_V2 is None:
+        raise RuntimeError("ipa_bigram_v2.npz missing")
+    body, crc = frame[:-1], frame[-1]
+    if len(frame) < 5 or body[0] != MAGIC_IPA_INNER_V2 or _crc8(body) != crc:
+        raise ValueError("corrupt 0x64 IPA frame or CRC mismatch")
+    vocab, _sym_to_idx, cum, tot = _IPA_BIGRAM_V2
+    V = len(vocab)
+    esc_idx = V
+    bos_ctx = V
+
+    tempo_code = (body[1] >> 6) & 3
+    n = ((body[1] & 0x3F) << 8) | body[2]
+    n_esc = body[3]
+    raw_esc = list(body[4:4 + n_esc])
+    data = body[4 + n_esc:]
+
+    bits: list[int] = []
+    for b in data:
+        for sh in range(7, -1, -1):
+            bits.append((b >> sh) & 1)
+    pos = 0
+
+    def _read_bit() -> int:
+        nonlocal pos
+        if pos < len(bits):
+            v = bits[pos]
+            pos += 1
+            return v
+        return 0
+
+    lo, hi = 0, _AC_TOP - 1
+    code = 0
+    for _ in range(_AC_BITS):
+        code = (code << 1) | _read_bit()
+
+    out: list[int] = []
+    esc_pos = 0
+    ctx = bos_ctx
+    for _ in range(n):
+        rng = hi - lo + 1
+        t = int(tot[ctx])
+        val = ((code - lo + 1) * t - 1) // rng
+        row = cum[ctx]
+        s_idx = int(np.searchsorted(row, val, side="right")) - 1
+        if s_idx < 0:
+            s_idx = 0
+        elif s_idx > esc_idx:
+            s_idx = esc_idx
+        c_lo = int(row[s_idx])
+        c_hi = int(row[s_idx + 1])
+        hi = lo + (rng * c_hi) // t - 1
+        lo = lo + (rng * c_lo) // t
+        while True:
+            if hi < _AC_HALF:
+                lo <<= 1
+                hi = (hi << 1) | 1
+                code = (code << 1) | _read_bit()
+            elif lo >= _AC_HALF:
+                lo = (lo - _AC_HALF) << 1
+                hi = ((hi - _AC_HALF) << 1) | 1
+                code = ((code - _AC_HALF) << 1) | _read_bit()
+            elif lo >= _AC_QUARTER and hi < _AC_THREE_Q:
+                lo = (lo - _AC_QUARTER) << 1
+                hi = ((hi - _AC_QUARTER) << 1) | 1
+                code = ((code - _AC_QUARTER) << 1) | _read_bit()
+            else:
+                break
+        if s_idx == esc_idx:
+            out.append(raw_esc[esc_pos])
+            esc_pos += 1
+            ctx = bos_ctx
+        else:
+            out.append(vocab[s_idx])
+            ctx = s_idx
+    return out, tempo_code
+
+
+def pack_voice_actor_packets(
+    ids: list[int],
+    *,
+    tempo_code: int,
+    mtu: int,
+    burst_id: int,
+    v2_bigram: bool = True,
+) -> list[bytes]:
+    inner = pack_ipa_inner_v2(ids, tempo_code=tempo_code) if v2_bigram else pack_ipa_inner(ids, tempo_code=tempo_code)
     chunk_cap = max(8, mtu - 4)
     n_segs = max(1, int(math.ceil(len(inner) / chunk_cap)))
     return [
@@ -434,7 +632,10 @@ class BurstReassembler:
             if len(st["segs"]) >= st["n"]:
                 self._va.pop(bid, None)
                 inner = b"".join(st["segs"][i] for i in range(st["n"]))
-                ids, tc = unpack_ipa_inner(inner)
+                if inner and inner[0] == MAGIC_IPA_INNER_V2:
+                    ids, tc = unpack_ipa_inner_v2(inner)
+                else:
+                    ids, tc = unpack_ipa_inner(inner)
                 return VoiceActorBurst(burst_id=bid, ipa_ids=ids, tempo_code=tc, n_segs=st["n"],
                                        from_call=st["call"], snr_db=st["snr"])
         return None
