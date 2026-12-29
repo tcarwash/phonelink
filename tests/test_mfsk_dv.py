@@ -27,3 +27,16 @@ def test_mfsk_64_clean_and_deep_snr():
 
     r1 = tx_rx_mfsk(pay, M=64, sym_dur_s=0.150, snr_db_2500=-16.0, repeats=2, seed=2)
     assert r1["ok"] and r1["payload"] == pay and r1["bw_hz"] > 400
+
+
+def test_mfsk_64_soft_viterbi_fec_roundtrip():
+    pay = b"\x65\x80\x12\x00HelloDeepDV!"
+    r = tx_rx_mfsk(pay, M=64, sym_dur_s=0.150, snr_db_2500=-14.0, repeats=1, fec=True, seed=3)
+    assert r["ok"] and r["fec"] and r["payload"] == pay
+
+
+def test_rigctl_client_init():
+    from phonelink.rigctl import RigctldClient
+
+    rc = RigctldClient("127.0.0.1", 4532)
+    assert rc.host == "127.0.0.1" and rc.port == 4532
