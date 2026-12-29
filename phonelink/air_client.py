@@ -69,6 +69,7 @@ from .data2g_kiss import (
 )
 from .paths import (
     find_codec_checkpoints,
+    find_ipa_ctc_checkpoint,
     find_kitten_python,
     find_kitten_snapshot,
     find_prior_checkpoints,
@@ -99,6 +100,11 @@ KITTEN_VOICES = {
 def voice_actor_available() -> bool:
     """True when optional local Whisper TX + KittenTTS RX components are present."""
     return bool(find_voice_python() and find_kitten_python() and find_kitten_snapshot())
+
+
+def voice_actor_ctc_available() -> bool:
+    """True when direct causal CTC phoneme encoder (`ipa-ctc-stream-v1`) + KittenTTS RX are present."""
+    return bool(find_ipa_ctc_checkpoint() and find_kitten_python() and find_kitten_snapshot())
 
 
 def pcm16_to_wav_bytes(pcm: np.ndarray, sr: int) -> bytes:
@@ -192,8 +198,11 @@ class LiveStreamTxSession:
         self._lock = threading.Lock()
         self._pcm_pending = np.zeros(0, dtype=np.int16)
         self._lat_pending: list[np.ndarray] = []
+        self._lat_energy_pending: list[float] = []
+        self._floor_rms = 0.008
         self._all_latents: list[np.ndarray] = []
         self._error: Exception | None = None
+        self.pause_cuts = 0
 
         self.samples_in = 0
         self.latents_encoded = 0
@@ -212,7 +221,7 @@ class LiveStreamTxSession:
                 self.samples_in += len(arr)
             self._q.put(arr)
 
-    def _emit_latents(self, idx: np.ndarray) -> None:
+    def _emit_latents(self, idx: np.ndarray, chunk_rms: float = 0.0) -> None:
         if len(idx) == 0:
             return
         with self._lock:
@@ -221,10 +230,25 @@ class LiveStreamTxSession:
         if not self.live_tx:
             return
         self._lat_pending.append(idx)
+        self._lat_energy_pending.extend([chunk_rms] * len(idx))
         merged = np.concatenate(self._lat_pending, axis=0)
-        while len(merged) >= self.block_lats:
-            blk = merged[:self.block_lats]
-            merged = merged[self.block_lats:]
+
+        # Adaptive noise floor for pause-aware Data2G burst boundaries
+        if chunk_rms < self._floor_rms * 2.0:
+            self._floor_rms = 0.92 * self._floor_rms + 0.08 * chunk_rms
+        is_pause = chunk_rms <= max(0.015, self._floor_rms * 2.2)
+
+        # Wait past block_lats for a natural speech pause (up to +20 latents = +1.6s grace, max 120)
+        max_wait_lats = min(120, self.block_lats + 20)
+        should_cut = (
+            (len(merged) >= self.block_lats and is_pause)
+            or (len(merged) >= max_wait_lats)
+        )
+        while should_cut and len(merged) > 0:
+            cut_n = min(len(merged), 120 if len(merged) >= max_wait_lats else len(merged))
+            blk = merged[:cut_n]
+            merged = merged[cut_n:]
+            self._lat_energy_pending = self._lat_energy_pending[cut_n:]
             bid = self.next_burst_id()
             pkts = pack_acoustic_block(blk, mtu=self.mtu, burst_id=bid, stride=self.stride, zero_free=True)
             wb = sum(len(p) for p in pkts)
@@ -233,6 +257,9 @@ class LiveStreamTxSession:
                 self.blocks_sent += 1
                 self.pkts_sent += len(pkts)
                 self.wire_bytes += wb
+                if is_pause:
+                    self.pause_cuts += 1
+            should_cut = len(merged) >= max_wait_lats
         self._lat_pending = [merged] if len(merged) else []
 
     def _run(self) -> None:
@@ -244,17 +271,21 @@ class LiveStreamTxSession:
                     break
                 self._pcm_pending = np.concatenate([self._pcm_pending, item]) if len(self._pcm_pending) else item
                 if len(self._pcm_pending) >= step_samples:
+                    f = self._pcm_pending.astype(np.float32) / 32768.0
+                    chunk_rms = float(np.sqrt(np.mean(f * f)))
                     feats = self._ext.push_pcm(self._pcm_pending)
                     self._pcm_pending = np.zeros(0, dtype=np.int16)
                     if len(feats):
-                        self._emit_latents(self._enc.push_features(feats))
+                        self._emit_latents(self._enc.push_features(feats), chunk_rms=chunk_rms)
             if not self._cancel.is_set():
                 if len(self._pcm_pending):
+                    f = self._pcm_pending.astype(np.float32) / 32768.0
+                    chunk_rms = float(np.sqrt(np.mean(f * f)))
                     feats = self._ext.push_pcm(self._pcm_pending)
                     self._pcm_pending = np.zeros(0, dtype=np.int16)
                     if len(feats):
-                        self._emit_latents(self._enc.push_features(feats))
-                self._emit_latents(self._enc.flush())
+                        self._emit_latents(self._enc.push_features(feats), chunk_rms=chunk_rms)
+                self._emit_latents(self._enc.flush(), chunk_rms=0.0)
                 if self.live_tx and self._lat_pending:
                     rem = np.concatenate(self._lat_pending, axis=0)
                     self._lat_pending = []
@@ -714,8 +745,12 @@ class PhonelinkAirState:
         self._load_available_codecs()
 
         self.va_pool = WarmVoiceActorPool()
-        if warmup_voice_actor and voice_actor_available():
+        if warmup_voice_actor and (voice_actor_available() or voice_actor_ctc_available()):
             self.va_pool.warmup_async()
+
+        self._ipa_ctc_model = None
+        self._ipa_ctc_vocab: list[int] = []
+        self._load_ipa_ctc()
 
         self.enable_qso_log = bool(enable_qso_log)
         self.transport_kind = "loopback"
@@ -758,6 +793,43 @@ class PhonelinkAirState:
 
     def _load_available_codecs(self) -> None:
         self.refresh_codecs()
+
+    def _load_ipa_ctc(self) -> None:
+        if self._ipa_ctc_model is not None:
+            return
+        ck = find_ipa_ctc_checkpoint()
+        if ck is None:
+            return
+        try:
+            import torch
+            from scripts.train_ipa_ctc import CausalIPACTCEncoder
+            d = torch.load(ck, map_location="cpu", weights_only=False)
+            m = CausalIPACTCEncoder(**d["cfg"])
+            m.load_state_dict(d["state"])
+            m.eval()
+            self._ipa_ctc_model = m
+            self._ipa_ctc_vocab = [int(v) for v in d["vocab"]]
+        except Exception as e:
+            print(f"[air_client] failed to load ipa-ctc ({ck}): {e}", file=sys.stderr)
+
+    def _encode_ipa_ctc_pcm16(self, pcm_16k: np.ndarray) -> tuple[list[int], int]:
+        """Run direct causal CTC phoneme encoder with 400 ms trailing silence pad (zero retraining)."""
+        import torch
+        from scripts.train_ipa_ctc import ctc_greedy_decode
+        self._load_ipa_ctc()
+        if self._ipa_ctc_model is None:
+            raise RuntimeError("ipa-ctc-stream-v1 checkpoint not found in ./models/ or $PHONELINK_MODELS_DIR")
+        arr = np.asarray(pcm_16k, dtype=np.int16).reshape(-1)
+        dur_s = max(len(arr) / 16000.0, 0.1)
+        pad = np.zeros(int(0.4 * 16000), dtype=np.int16)
+        with StreamingFARGANExtractor() as ext:
+            feats = ext.push_pcm(np.concatenate([arr, pad]))
+        with torch.inference_mode():
+            lp = self._ipa_ctc_model(torch.from_numpy(feats.astype(np.float32)).unsqueeze(0))
+            seq_cls = ctc_greedy_decode(lp)[0]
+        ipa_ids = [self._ipa_ctc_vocab[c - 1] for c in seq_cls]
+        tc = quantize_tempo(len(ipa_ids) / dur_s)
+        return ipa_ids, tc
 
     def refresh_codecs(self) -> None:
         for key, path in find_codec_checkpoints().items():
@@ -1042,6 +1114,54 @@ class PhonelinkAirState:
     ):
         """Start a real-time streaming TX session (Acoustic OR Voice-Actor) while PTT is active."""
         self.cancel_stream_tx()
+        if codec == "voice_actor_ctc":
+            self._ctc_buf: list[np.ndarray] = []
+
+            class _FastCtcTx:
+                def __init__(self, outer):
+                    self.outer = outer
+                    self.samples_in = 0
+                def push_pcm(self, chunk):
+                    arr = np.asarray(chunk, dtype=np.int16).reshape(-1)
+                    if len(arr):
+                        self.outer._ctc_buf.append(arr.copy())
+                        self.samples_in += len(arr)
+                def stats(self):
+                    return {
+                        "kind": "voice_actor_ctc",
+                        "dur_s": round(self.samples_in / 16000.0, 1),
+                        "phrases": 0, "pkts_sent": 0, "wire_bytes": 0,
+                        "live_tx": live_tx, "text": "(direct IPA ~224x RT — zero Whisper)", "min_prob": 1.0,
+                    }
+                def finish(self):
+                    t0 = time.perf_counter()
+                    pcm = np.concatenate(self.outer._ctc_buf) if self.outer._ctc_buf else np.zeros(0, dtype=np.int16)
+                    self.outer._ctc_buf = []
+                    dur_s = max(len(pcm) / 16000.0, 0.1)
+                    ipa_ids, tc = self.outer._encode_ipa_ctc_pcm16(pcm)
+                    if not ipa_ids:
+                        raise RuntimeError("No speech phonemes detected on TX mic")
+                    bid = self.outer._next_burst_id()
+                    pkts = pack_voice_actor_packets(ipa_ids, tempo_code=tc, mtu=self.outer.transport.current_mtu(), burst_id=bid)
+                    wb = sum(len(p) for p in pkts)
+                    enc_ms = round((time.perf_counter() - t0) * 1000, 1)
+                    info = {
+                        "codec": "voice_actor_ctc", "dur_s": round(dur_s, 2),
+                        "n_pkts": len(pkts), "blocks": 1, "wire_bytes": wb,
+                        "wire_bps": round(wb * 8 / dur_s, 1), "enc_ms": enc_ms,
+                        "ipa_count": len(ipa_ids), "streamed": True, "transmitted": live_tx,
+                    }
+                    if live_tx:
+                        self.outer.transport.send_frames(pkts)
+                        return [], info
+                    return pkts, info
+                def cancel(self):
+                    self.outer._ctc_buf = []
+
+            csess = _FastCtcTx(self)
+            self._active_tx = csess
+            return csess
+
         if codec == "voice_actor":
             def _send_phrase(pkts: list[bytes], text: str, tx_r: dict) -> None:
                 self.transport.send_frames(pkts)
@@ -1231,6 +1351,33 @@ class PhonelinkAirState:
                 self.flush_active_rx_streams()
             return info
 
+        if codec == "voice_actor_ctc":
+            t0 = time.perf_counter()
+            pcm = wav_bytes_to_16k_int16(wav_bytes)
+            dur_s = max(len(pcm) / 16000.0, 0.1)
+            ipa_ids, tc = self._encode_ipa_ctc_pcm16(pcm)
+            if not ipa_ids:
+                raise RuntimeError("No speech phonemes detected on TX mic")
+            bid = self._next_burst_id()
+            pkts = pack_voice_actor_packets(ipa_ids, tempo_code=tc, mtu=mtu, burst_id=bid)
+            enc_ms = round((time.perf_counter() - t0) * 1000, 1)
+            wire_bytes = sum(len(p) for p in pkts)
+            info = {
+                "codec": "voice_actor_ctc", "dur_s": round(dur_s, 2), "n_pkts": len(pkts),
+                "wire_bytes": wire_bytes, "wire_bps": round(wire_bytes * 8 / dur_s, 1),
+                "enc_ms": enc_ms, "ipa_count": len(ipa_ids),
+                "transmitted": not preview_only,
+            }
+            if preview_only:
+                self.pending_preview = {"frames": pkts, "info": info}
+                return info
+            self.transport.send_frames(pkts)
+            with self.lock:
+                self._log("TX", f"Sent Direct-IPA CTC ({len(pkts)} pkts, {wire_bytes} B, {info['wire_bps']} bps, {enc_ms}ms)")
+            if self.transport_kind == "loopback":
+                self.flush_active_rx_streams()
+            return info
+
         if codec == "voice_actor":
             t0 = time.perf_counter()
             pcm = wav_bytes_to_16k_int16(wav_bytes)
@@ -1294,8 +1441,12 @@ class PhonelinkAirState:
     def status_dict(self) -> dict:
         self.refresh_codecs()
         va_ok = voice_actor_available()
-        # Put Voice-Actor first when available (best clean/moderate-mic performer @ ~88 bps)
-        codecs = (["voice_actor"] if va_ok else []) + list(self.codec_by_key.keys())
+        ctc_ok = voice_actor_ctc_available()
+        codecs = (
+            (["voice_actor_ctc"] if ctc_ok else [])
+            + (["voice_actor"] if va_ok else [])
+            + list(self.codec_by_key.keys())
+        )
         return {
             "transport": self.transport_kind,
             "connected": self.transport.connected,

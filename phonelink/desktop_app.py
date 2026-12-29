@@ -28,7 +28,7 @@ import time
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
-from .air_client import KITTEN_VOICES, PhonelinkAirState, voice_actor_available
+from .air_client import KITTEN_VOICES, PhonelinkAirState, voice_actor_available, voice_actor_ctc_available
 from .audio_io import (
     AudioDevice,
     NativeAudioPlayer,
@@ -41,7 +41,8 @@ from .audio_io import (
 from .settings import load_settings, qso_log_path, save_settings
 
 CODEC_LABELS = {
-    "voice_actor": "Voice-Actor IPA (~88 bps, 24 kHz — Best Margin)",
+    "voice_actor_ctc": "Voice-Actor Direct IPA (~90 bps, instant ~224x RT)",
+    "voice_actor": "Voice-Actor Whisper IPA (~88 bps, best clean WER)",
     "r8_225": "Acoustic r8-stream (225 bps, 320 ms — Noisy Mic / Raw)",
     "r9_150": "Acoustic r9-stream (150 bps, 320 ms — Low-Rate Raw)",
 }
@@ -559,7 +560,11 @@ class PhonelinkDesktopApp:
 
     def _refresh_codec_choices(self):
         self.state.refresh_codecs()
-        keys = (["voice_actor"] if voice_actor_available() else []) + list(self.state.codec_by_key.keys())
+        keys = (
+            (["voice_actor_ctc"] if voice_actor_ctc_available() else [])
+            + (["voice_actor"] if voice_actor_available() else [])
+            + list(self.state.codec_by_key.keys())
+        )
         vals = [CODEC_LABELS.get(k, k) for k in keys] or ["(No codec checkpoints in ./models/)"]
         self._label_to_codec = dict(zip(vals, keys))
         self.codec_cb["values"] = vals

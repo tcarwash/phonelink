@@ -19,6 +19,13 @@ This guide explains how to install, dry-run, and test the **Phonelink Native Des
 
 ## 1. Prerequisites & Installation
 
+### Clone the Repository
+```bash
+git clone --recurse-submodules https://github.com/tcarwash/phonelink.git
+cd phonelink
+```
+*(If you already cloned without submodules, run `git submodule update --init --recursive`.)*
+
 ### Core Dependencies (Required on both stations)
 - Python 3.10+ with `tkinter`
 - `torch` (CPU wheel is plenty — inference runs ~7× real-time on CPU)
@@ -26,7 +33,12 @@ This guide explains how to install, dry-run, and test the **Phonelink Native Des
 - Native audio backend:
   - **Windows / macOS (or any Linux):** `pip install sounddevice`
   - **Linux (PipeWire / PulseAudio):** works out of the box if `pactl`, `parecord`, and `paplay` are installed (`pulseaudio-utils` / `pipewire-pulse`), or install `sounddevice`.
-- Built FARGAN helper binary (`phonelink/ccodec` expects the repo's local FARGAN feature/synthesis tool if not already built — see repository README).
+- Built FARGAN helper binary at `build/radae/build/src/lpcnet_demo` (required for **Acoustic** `r8_225`/`r9_150` codecs; **not** needed for Voice-Actor IPA):
+  ```bash
+  mkdir -p build/radae/build && cd build/radae/build
+  cmake .. && cmake --build . --target lpcnet_demo -j$(nproc)
+  cd ../../..
+  ```
 
 Example venv setup:
 

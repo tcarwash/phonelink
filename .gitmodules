@@ -1,0 +1,3 @@
+[submodule "build/radae"]
+	path = build/radae
+	url = https://github.com/drowe67/radae.git

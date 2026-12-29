@@ -83,6 +83,14 @@ def find_prior_checkpoints() -> dict[int, Path]:
     return found
 
 
+def find_ipa_ctc_checkpoint() -> Path | None:
+    """Discover optional direct causal CTC phoneme encoder checkpoint (`ipa-ctc-stream-v1`)."""
+    return _first_existing([
+        "ipa-ctc-stream-v1.pt",
+        "ipa-ctc-stream-v1/best.pt",
+    ])
+
+
 def find_data2g_root() -> Path | None:
     """Locate an unmodified Data2G Python tree if present (for optional Soft-RX tap)."""
     env_p = os.environ.get("DATA2G_ROOT", "").strip()
