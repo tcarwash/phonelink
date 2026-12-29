@@ -264,8 +264,42 @@ class LiveLabService:
                 pkts = pack_voice_actor_packets(ipa_ids, tempo_code=tc, mtu=37, burst_id=7, v2_bigram=v2)
             enc_ms = round((time.perf_counter() - t_enc) * 1000.0, 1)
 
-            # Packet erasure simulation (real Data2G HF modem, Deep-DV M-FSK, OR fast curve)
+            # Packet erasure simulation (50-FSK JSCD, real Data2G HF, Deep-DV M-FSK, OR fast curve)
             rf_info = None
+            if sim_mode == "fsk50_jscd":
+                from .fsk50_jscd import FSK50JSCDModem
+                if not hasattr(self, "_fsk50"):
+                    self._fsk50 = FSK50JSCDModem()
+                fr = self._fsk50.tx_rx(
+                    ipa_ids, sym_dur_s=0.120, guard_s=0.013,
+                    channel=rf_channel, snr_db=snr_db, repeats=repeats, seed=seed,
+                )
+                t_dec = time.perf_counter()
+                rx_pcm24k, _ = st.va_pool.synthesize_pcm24k(fr["ipa_ids"], vkey, tc)
+                dec_ms = round((time.perf_counter() - t_dec) * 1000.0, 1)
+                return {
+                    "ok": True,
+                    "dropped": False,
+                    "src_wav_b64": src_b64,
+                    "tx_wav_b64": tx_b64,
+                    "rx_wav_b64": pcm16_to_wav_b64(rx_pcm24k, 24000),
+                    "codec": codec,
+                    "wire_fmt": "50fsk_jscd",
+                    "tx_text": f"50-FSK JSCD: hard SER {fr['hard_ser']*100:.1f}% -> JSCD SER {fr['jscd_ser']*100:.1f}%",
+                    "ipa_syms": fr["n_syms"],
+                    "wire_bytes": fr["n_syms"],
+                    "wire_bps": round(fr["n_syms"] * 5.64 / dur_s, 1),
+                    "bits_per_sym": round(fr["jscd_ser"] * 100.0, 1),
+                    "pkts_sent": fr["n_syms"],
+                    "pkts_rx": fr["n_syms"],
+                    "eff_loss_pct": round(fr["jscd_ser"] * 100.0, 1),
+                    "airtime_s": fr["airtime_s"],
+                    "sim_mode": sim_mode,
+                    "enc_ms": enc_ms,
+                    "decode_ms": dec_ms,
+                    "dur_s": round(dur_s, 2),
+                    "total_ms": round((time.perf_counter() - t0) * 1000.0, 1),
+                }
             if sim_mode in ("mfsk64", "mfsk16"):
                 from .mfsk_dv import tx_rx_mfsk
                 if sim_mode == "mfsk64":
@@ -573,12 +607,14 @@ LIVE_LAB_HTML = """<!doctype html>
     </div>
     <div class="row row-top">
       <div><label for="sim_mode">RF Simulation</label><select id="sim_mode">
+        <option value="fsk50_jscd">50-FSK Phoneme + TinyIPALM JSCD (no cliff, HF -14/-18 dB)</option>
         <option value="data2g">Real Data2G HF Modem (actual OFDM + LDPC)</option>
         <option value="mfsk64">Deep-DV 64-FSK + Soft FEC (150ms — reaches -18 dB)</option>
         <option value="mfsk16">Deep-DV 16-FSK + Soft FEC (100ms — reaches -16 dB)</option>
         <option value="fast">Fast Analytical Curve (instant)</option>
       </select></div>
       <div><label for="d2g_mode">Data2G Mode</label><select id="d2g_mode">
+        <option value="n4-qpsk-r1/5">n4-qpsk-r1/5 (200 Hz, best Data2G -12 dB)</option>
         <option value="n10-qpsk-r1/5">n10-qpsk-r1/5 (500 Hz, 128 bps)</option>
         <option value="n10-qpsk-r1/3">n10-qpsk-r1/3 (500 Hz, 222 bps)</option>
         <option value="n4-qpsk-r1/3">n4-qpsk-r1/3 (200 Hz, 88 bps)</option>
