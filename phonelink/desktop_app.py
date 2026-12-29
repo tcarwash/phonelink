@@ -23,6 +23,7 @@ from __future__ import annotations
 import base64
 import datetime as dt
 import math
+import queue
 import threading
 import time
 import tkinter as tk
@@ -61,6 +62,10 @@ class PhonelinkDesktopApp:
         self.root.geometry("1080x870")
         self.root.configure(bg="#11161d")
 
+        # Worker threads must not call Tk; they post callbacks here (see _post_ui).
+        self._ui_queue: queue.SimpleQueue = queue.SimpleQueue()
+        self._drain_ui_queue()
+
         self.cfg = load_settings()
         self.player = NativeAudioPlayer(sample_rate=16000, gain=float(self.cfg.get("rx_gain", 1.0)))
         self.state = PhonelinkAirState(
@@ -90,6 +95,20 @@ class PhonelinkDesktopApp:
         self._apply_saved_state()
         self._refresh_status_loop()
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
+
+    def _post_ui(self, fn):
+        """Run ``fn`` on the Tk main thread. Safe to call from any thread.
+
+        ``root.after`` is not: CPython builds that do not recognise Tcl 9 as
+        threaded (e.g. 3.12 + Tk 9.0) silently lose callbacks scheduled from a
+        worker thread, which left the PTT button stuck after a transmission.
+        """
+        self._ui_queue.put(fn)
+
+    def _drain_ui_queue(self):
+        while not self._ui_queue.empty():
+            self.root.after_idle(self._ui_queue.get())
+        self.root.after(50, self._drain_ui_queue)
 
     def _setup_style(self):
         st = ttk.Style()
@@ -543,17 +562,18 @@ class PhonelinkDesktopApp:
         vname = self.voice_var.get()
         self.audition_btn.state(["disabled"])
         self.tx_status.config(text=f"Auditioning voice pack '{vname}'...")
+        out_id = self._selected_out_id()
 
         def _worker():
             try:
                 wav = self.state.audition_voice(vname)
-                play_wav_bytes(wav, self._selected_out_id())
-                self.root.after(0, lambda: self.tx_status.config(text=f"Playing voice pack '{vname}' (1 KB OOB)."))
+                play_wav_bytes(wav, out_id)
+                self._post_ui(lambda: self.tx_status.config(text=f"Playing voice pack '{vname}' (1 KB OOB)."))
             except Exception as e:
                 err_msg = str(e)
-                self.root.after(0, lambda m=err_msg: messagebox.showerror("Voice Pack Error", m))
+                self._post_ui(lambda m=err_msg: messagebox.showerror("Voice Pack Error", m))
             finally:
-                self.root.after(0, lambda: self.audition_btn.state(["!disabled"]))
+                self._post_ui(lambda: self.audition_btn.state(["!disabled"]))
 
         threading.Thread(target=_worker, daemon=True).start()
 
@@ -709,10 +729,10 @@ class PhonelinkDesktopApp:
         def _finish_worker():
             try:
                 info = self.state.finish_stream_tx()
-                self.root.after(0, lambda: self._on_encode_done(info, None, tot_triggered=tot_triggered))
+                self._post_ui(lambda: self._on_encode_done(info, None, tot_triggered=tot_triggered))
             except Exception as e:
                 err_msg = str(e)
-                self.root.after(0, lambda m=err_msg: self._on_encode_done(None, m, tot_triggered=tot_triggered))
+                self._post_ui(lambda m=err_msg: self._on_encode_done(None, m, tot_triggered=tot_triggered))
 
         threading.Thread(target=_finish_worker, daemon=True).start()
 
