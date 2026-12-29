@@ -198,7 +198,7 @@ class LiveLabService:
         voice = str(payload.get("voice", "Jasper"))
         wire_fmt = str(payload.get("wire_fmt", "v2_bigram"))
         loss_pct = max(0.0, min(90.0, float(payload.get("loss_pct", 0.0))))
-        snr_db = max(-14.0, min(20.0, float(payload.get("snr_db", 15.0))))
+        snr_db = max(-20.0, min(20.0, float(payload.get("snr_db", 15.0))))
         seed = int(payload.get("seed", 42))
         sim_mode = str(payload.get("sim_mode", "fast"))
         rf_channel = str(payload.get("rf_channel", "mpp"))
@@ -264,9 +264,25 @@ class LiveLabService:
                 pkts = pack_voice_actor_packets(ipa_ids, tempo_code=tc, mtu=37, burst_id=7, v2_bigram=v2)
             enc_ms = round((time.perf_counter() - t_enc) * 1000.0, 1)
 
-            # Packet erasure simulation (real Data2G HF modem OR fast curve)
+            # Packet erasure simulation (real Data2G HF modem, Deep-DV M-FSK, OR fast curve)
             rf_info = None
-            if sim_mode == "data2g":
+            if sim_mode in ("mfsk64", "mfsk16"):
+                from .mfsk_dv import tx_rx_mfsk
+                if sim_mode == "mfsk64":
+                    mr = tx_rx_mfsk(inner, M=64, sym_dur_s=0.150, snr_db_2500=snr_db, repeats=repeats, seed=seed)
+                else:
+                    mr = tx_rx_mfsk(inner, M=16, sym_dur_s=0.100, snr_db_2500=snr_db, repeats=repeats, seed=seed)
+                rf_info = {
+                    "acquired": True,
+                    "ok_mask": [mr["ok"]],
+                    "cw_ok": int(mr["ok"]),
+                    "cw_total": 1,
+                    "airtime_s": mr["airtime_s"],
+                    "ber": mr["ber"],
+                    "bw_hz": mr["bw_hz"],
+                }
+                kept = pkts if mr["ok"] else []
+            elif sim_mode == "data2g":
                 rf_info = _run_real_data2g_frames(
                     pkts, mode_name=d2g_mode, channel=rf_channel,
                     snr_db=snr_db, seed=seed, repeats=repeats,
@@ -553,6 +569,8 @@ LIVE_LAB_HTML = """<!doctype html>
     <div class="row row-top">
       <div><label for="sim_mode">RF Simulation</label><select id="sim_mode">
         <option value="data2g">Real Data2G HF Modem (actual OFDM + LDPC)</option>
+        <option value="mfsk64">Deep-DV 64-FSK (150ms, 427 Hz — reaches -16 dB)</option>
+        <option value="mfsk16">Deep-DV 16-FSK (100ms, 160 Hz — reaches -18 dB)</option>
         <option value="fast">Fast Analytical Curve (instant)</option>
       </select></div>
       <div><label for="d2g_mode">Data2G Mode</label><select id="d2g_mode">
@@ -578,7 +596,7 @@ LIVE_LAB_HTML = """<!doctype html>
       </div>
       <div>
         <label for="snr">RF Channel SNR: <strong id="snrLbl">+15 dB</strong></label>
-        <input id="snr" type="range" min="-12" max="20" step="1" value="15">
+        <input id="snr" type="range" min="-20" max="20" step="1" value="15">
       </div>
     </div>
     <div class="actions">
