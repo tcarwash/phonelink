@@ -123,7 +123,8 @@ for line in sys.stdin:
             style = voices[vk][ref_id:ref_id + 1].astype(np.float32)
             sp = float(cfg["speed_priors"].get(vk, 1.0)) * float(req["speed"])
             audio = sess.run(None, {{"input_ids": inp, "style": style, "speed": np.array([sp], dtype=np.float32)}})[0]
-            audio = audio[..., :-5000] if len(audio) > 6000 else audio
+            audio = audio[..., :-800] if len(audio) > 2400 else audio
+            audio = np.concatenate([audio, np.zeros(2400, dtype=audio.dtype)])  # 100 ms tail pad so players don't clip
             audio = audio / max(float(np.max(np.abs(audio))), 1e-9) * 0.85
             pcm = np.clip(np.round(audio * 32767.0), -32768, 32767).astype(np.int16)
             resp = {{"ok": True, "sr": 24000, "pcm_b64": base64.b64encode(pcm.tobytes()).decode("ascii")}}

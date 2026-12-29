@@ -293,11 +293,16 @@ class LiveLabService:
             t_dec = time.perf_counter()
             if len(kept) < len(pkts):
                 why = (
-                    f"Real Data2G {d2g_mode} {rf_channel} {snr_db:+.0f} dB: "
-                    f"{'acq OK' if rf_info['acquired'] else 'sync missed'}, "
-                    f"{rf_info['cw_ok']}/{rf_info['cw_total']} CWs passed CRC ({rf_info['airtime_s']}s air)."
-                    if rf_info is not None else
-                    f"Packet loss ({len(kept)}/{len(pkts)} segments arrived; {codec} needs all segments unless Chase-combined)."
+                    f"Deep-DV {sim_mode.upper()} {snr_db:+.0f} dB: "
+                    f"CRC failed (BER={rf_info['ber']:.4f}, BW={rf_info['bw_hz']} Hz, {rf_info['airtime_s']}s air)."
+                    if sim_mode in ("mfsk64", "mfsk16") else
+                    (
+                        f"Real Data2G {d2g_mode} {rf_channel} {snr_db:+.0f} dB: "
+                        f"{'acq OK' if rf_info['acquired'] else 'sync missed'}, "
+                        f"{rf_info['cw_ok']}/{rf_info['cw_total']} CWs passed CRC ({rf_info['airtime_s']}s air)."
+                        if rf_info is not None else
+                        f"Packet loss ({len(kept)}/{len(pkts)} segments arrived; {codec} needs all segments unless Chase-combined)."
+                    )
                 )
                 return {
                     "ok": True,
