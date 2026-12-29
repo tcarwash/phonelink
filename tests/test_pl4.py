@@ -244,6 +244,63 @@ def test_pav2f_wrong_codebook(model_and_features):
         pav2f.decode_packets(pkts, other)
 
 
+def _il_units(n, bits=12):
+    return [pl4.Unit(i % (1 << bits), 1) for i in range(n)]
+
+
+def _il_place(utt):
+    """Latent position -> word from strided segments."""
+    out = {}
+    for seg in utt.segments:
+        for j, w in enumerate(seg.words):
+            out[seg.start_frame + j * seg.stride] = w
+    return out
+
+
+def test_interleave_lossless_matches_contiguous():
+    units = _il_units(100)
+    kw = dict(bits=12, codec_id=3, codebook_tag=7, utterance=5, mtu=43)
+    a = pl4.reassemble(pl4.packetize(units, **kw), bits=12, utterance=5)
+    b = pl4.reassemble(pl4.packetize(units, interleave=True, **kw), bits=12, utterance=5)
+    assert _il_place(a) == _il_place(b)
+    assert len(a.segments[0].words) and all(s.stride == 1 for s in a.segments)
+    assert any(s.stride > 1 for s in b.segments)
+
+
+def test_interleave_drop_scatters_erasures():
+    units = _il_units(100)
+    kw = dict(bits=12, codec_id=3, codebook_tag=7, utterance=5, mtu=43)
+    pk = pl4.packetize(units, interleave=True, **kw)
+    k = pl4.parse(pk[0])[0].k
+    assert k > 3
+    doomed = 2
+    utt = pl4.reassemble([p for i, p in enumerate(pk) if i != doomed], bits=12, utterance=5)
+    assert utt.missing == (doomed,)
+    got = _il_place(utt)
+    assert set(range(100)) - set(got) == set(range(doomed, 100, k))
+    assert all(got[t] == t % (1 << 12) for t in got)
+
+
+def test_interleave_descriptor_survives_both_ends_lost():
+    units = _il_units(100)
+    kw = dict(bits=12, codec_id=3, codebook_tag=7, utterance=5, mtu=43)
+    pk = pl4.packetize(units, interleave=True, **kw)
+    k = pl4.parse(pk[0])[0].k
+    assert k > 3
+    utt = pl4.reassemble([p for i, p in enumerate(pk) if i not in (0, k - 1)],
+                         bits=12, utterance=5)
+    assert utt.descriptor is not None and utt.descriptor.frames == 100
+
+
+def test_interleave_respects_mtu():
+    for n in (1, 7, 100, 500):
+        pk = pl4.packetize(_il_units(n), bits=18, codec_id=3, codebook_tag=1,
+                           utterance=0, mtu=43, interleave=True)
+        assert all(len(p) <= 43 for p in pk)
+        utt = pl4.reassemble(pk, bits=18, utterance=0)
+        assert _il_place(utt) == {i: i % (1 << 18) for i in range(n)}
+
+
 def test_pav2f_synthesize_and_measure(model_and_features):
     model, fs = model_and_features
     pkts = pav2f.encode_packets(fs, model, hop=2, mtu=64, parity=2)

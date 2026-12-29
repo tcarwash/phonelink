@@ -3,6 +3,7 @@ __pycache__/
 .pytest_cache/
 .venv/
 .voice-venv/
+.cantus-tts-venv/
 .f5-venv/
 .f5-venv
 *.egg-info/
@@ -10,5 +11,6 @@ build/
 dist/
 demo/
 datasets/
+models/
 *.wav
 *.pl

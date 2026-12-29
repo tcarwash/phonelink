@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cantus · HF voice workbench</title>
+<link rel="stylesheet" href="/ui.css">
+<script src="/ui.js" defer></script>
+<script src="/copy.js" defer></script>
+</head>
+<body>
+<header class="topbar">
+  <div class="brand"><div class="mark" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div><div><strong>Cantus</strong><small>HF voice research</small></div></div>
+  <nav aria-label="Workbench views"><button class="tab active" data-view="compare">Compare</button><button class="tab" data-view="lab">Render lab</button><button class="tab" data-view="copytest">Callsign copy</button><button class="tab" data-view="results">Results</button></nav>
+  <div id="status" class="status"><span></span>Connecting…</div>
+</header>
+<main>
+  <div id="notice" role="alert" hidden></div>
+  <section id="compare" class="view">
+    <div class="page-heading"><div><h1>Waveform comparison</h1><p>Listen to matched received speech and inspect its spectral structure.</p></div><button id="blind" class="secondary">Start blind A/B</button></div>
+    <div id="compare-settings" class="panel settings">
+      <label>Speech sample<select id="compare-clip"></select></label>
+      <label>Channel condition<select id="compare-condition"></select></label>
+      <button id="refresh" class="secondary">Refresh runs</button>
+      <div class="source-control"><span>Original speech</span><audio id="source-audio" controls preload="metadata"></audio></div>
+    </div>
+    <div id="blind-banner" class="blind-banner" hidden><strong>Blind test</strong><span>The samples have been shuffled. Listen and transcribe before revealing the modes.</span><button id="reveal" class="primary">Reveal & score</button></div>
+    <div id="compare-cards" class="ab-grid">
+      <article class="panel sample" data-side="0"></article>
+      <article class="panel sample" data-side="1"></article>
+    </div>
+    <div class="panel reference"><div><div class="eyebrow">Reference transcript</div><p id="reference-text" class="muted">Hidden during blind tests.</p></div><button id="ref-toggle" class="secondary">Show reference</button><button id="save-blind" class="secondary" hidden>Export A/B responses</button></div>
+  </section>
+  <section id="lab" class="view" hidden>
+    <div class="page-heading"><div><h1>Render lab</h1><p>Synthesize a matched pair in seconds using the same speech and channel realization.</p></div><div class="lab-actions"><label><input id="lab-asr" type="checkbox"> Score with ASR</label><button id="render" class="primary">Render A/B</button></div></div>
+    <div class="panel settings">
+      <label>Speech sample<select id="lab-clip"></select></label>
+      <label>RFSim channel<select id="lab-profile"></select></label>
+      <label class="range-label">SNR <span id="snr-value">0 dB</span><input id="lab-snr" type="range" min="-20" max="25" value="0" step="1"></label>
+      <label>Power reference<select id="lab-power"><option value="mean">Equal average IQ power</option><option value="peak">Equal peak envelope power</option></select></label>
+      <label>Noise / fading seed<input id="lab-seed" type="number" min="0" max="1073741824" value="7"></label>
+    </div>
+    <div class="ab-grid">
+      <article class="panel sample" id="lab-card-0"></article>
+      <article class="panel sample" id="lab-card-1"></article>
+    </div>
+    <div class="panel reference"><div><div class="eyebrow">Test constraints</div><p>Selectable equal mean or peak transmit IQ power; common 300–2700 Hz passband; SNR referenced to 2400 Hz. Custom weights are normalized to total oscillator power. The on-demand render is offline DSP, not live radio.</p></div><button id="export-render" class="secondary" disabled>Export pair metrics</button></div>
+  </section>
+  <section id="copytest" class="view" hidden>
+    <div class="page-heading"><div><h1>Callsign copy test</h1><p>Hear an unknown phonetic callsign, type what you copy, repeat as needed. Waveform and answer stay hidden until the end.</p></div><button id="ct-history-refresh" class="secondary">Refresh history</button></div>
+    <div id="ct-error" role="alert" class="ct-error" hidden></div>
+    <div id="ct-setup" class="panel">
+      <h2>Configure a blind session</h2>
+      <div class="ct-config">
+        <div><h3>Waveforms</h3><div class="ct-answer-actions"><button id="ct-core-modes" class="secondary">Core</button><button id="ct-all-modes" class="secondary">All</button><button id="ct-zero-focus" class="secondary">0 dB focus</button><button id="ct-qrm-focus" class="secondary">Tonal QRM</button><button id="ct-cancel-focus" class="secondary">QRM cancellation</button><button id="ct-tx-focus" class="secondary">Raw TX focus</button><button id="ct-crossover-focus" class="secondary">Noise crossover</button><button id="ct-layer-focus" class="secondary">Layered fallback</button><button id="ct-coded-focus" class="secondary" hidden>Coded texture</button><button id="ct-chirp-focus" class="secondary" hidden>Chirp cues</button></div><div id="ct-modes" class="ct-choices"></div></div>
+        <div><h3>Channels</h3>
+          <div id="ct-conditions" class="ct-choices">
+            <label><input type="checkbox" value="clean" checked> Clean (no noise)</label>
+            <label><input type="checkbox" value="awgn:5" checked> AWGN +5 dB</label>
+            <label><input type="checkbox" value="awgn:0" checked> AWGN 0 dB</label>
+            <label><input type="checkbox" value="qrm1:0"> 1 tone + noise · 0 dB</label>
+            <label><input type="checkbox" value="qrm3:0"> 3 tones + noise · 0 dB</label>
+            <label><input type="checkbox" value="awgn:-5"> AWGN −5 dB</label>
+            <label><input type="checkbox" value="awgn:-10"> AWGN −10 dB</label>
+            <label><input type="checkbox" value="awgn:-15"> AWGN −15 dB</label>
+            <label><input type="checkbox" value="mpp:-5"> HF poor spreading / fading −5 dB</label>
+            <label><input type="checkbox" value="mpp:-10"> HF poor spreading / fading −10 dB</label>
+          </div>
+        </div>
+        <div class="ct-settings">
+          <label>Session type<select id="ct-strategy"><option value="balanced">Fixed-size balanced test</option><option value="random">Infinite · shuffled pool</option><option value="guided">Infinite · hypothesis feed</option></select></label><label id="ct-count-label">Calls per combination<select id="ct-count"><option>1</option><option selected>2</option><option>4</option><option>6</option><option>8</option><option>12</option></select></label>
+          <label>Power reference<select id="ct-power"><option value="peak">Equal peak envelope power</option><option value="mean">Equal average IQ power</option></select></label>
+          <label>Callsign spelling<select id="ct-spelling"><option value="phonetic">NATO / ITU phonetics</option><option value="letters">Spoken letter names</option><option value="both">Both (balanced comparison)</option></select></label>
+          <label>Speech voice<select id="ct-voice"><option value="mixed">Mixed English voices</option><option value="en-us">US English</option><option value="en-gb-x-rp">UK English</option></select></label>
+          <p class="muted" id="ct-strategy-help">Balanced trials, then reveal all results.</p><p class="muted">Local synthetic voices, 2400 Hz SNR reference. The callsign format is synthetic; no callsign database or answer correction.</p>
+        </div>
+      </div>
+      <div class="ct-start"><span id="ct-estimate" class="muted">Loading waveforms…</span><button class="primary" id="ct-start" disabled>Start blind session</button></div>
+    </div>
+    <div id="ct-active" class="panel ct-active" hidden>
+      <div class="ct-progress"><strong id="ct-progress-text">Trial 1</strong><span id="ct-revision" class="muted"></span><button id="ct-abandon" class="secondary">Pause &amp; save</button><button id="ct-finish-early" class="secondary">End &amp; score</button></div><progress id="ct-progress-bar" value="0" max="1"></progress><label id="ct-auto-label" hidden><input type="checkbox" id="ct-autoplay" checked> Automatically play next clip</label>
+      <div id="ct-player"><button id="ct-play" class="primary ct-play">▶ Listen</button><button id="ct-stop" class="secondary" disabled>Stop</button><div id="ct-listens" class="muted">0 listens · 0 completed</div></div>
+      <audio id="ct-audio" preload="auto"></audio>
+      <form id="ct-answer-form"><label for="ct-answer">Callsign heard</label><input id="ct-answer" placeholder="e.g. K1ABC" type="text" maxlength="24" autocomplete="off" spellcheck="false" autocapitalize="characters"><p class="muted">Use ? for uncertain characters. Enter your best copy, even if incomplete.</p><label for="ct-speechlike" class="muted">Speech-likeness (optional)</label><select id="ct-speechlike"><option value="">Not rated</option><option value="1">Mostly tones</option><option value="2">Mixed tones and speech</option><option value="3">Mostly speech</option></select><div class="ct-answer-actions"><button id="ct-submit" type="submit" class="primary" disabled>Submit & next</button><button type="button" id="ct-skip" class="secondary" disabled>Can't copy</button><button type="button" id="ct-retry" class="secondary" hidden>Retry loading</button></div></form>
+    </div>
+    <div id="ct-results" hidden>
+      <div class="page-heading"><h2 id="ct-results-title">Session results</h2><div class="ct-answer-actions"><button id="ct-save" class="secondary">Export JSON</button><button id="ct-new" class="primary">New session</button></div></div>
+      <div id="ct-stats" class="stat-grid"></div>
+      <div class="panel table-wrap"><table><thead><tr><th>Waveform</th><th>Spelling</th><th>Channel</th><th>Exact calls</th><th>First play correct</th><th>Character error</th><th>Mean plays</th><th>Mean plays (correct)</th><th>Mostly speech / rated</th></tr></thead><tbody id="ct-summary"></tbody></table></div>
+      <div class="panel ct-details" id="ct-hypothesis-results" hidden><h2>Hypothesis comparisons</h2><p class="muted">Only submitted trials; inspect arm counts before comparing scores.</p><div class="table-wrap"><table><thead><tr><th>Hypothesis</th><th>Waveform</th><th>Spelling</th><th>Channel</th><th>Exact calls</th><th>Character error</th><th>Mean plays</th></tr></thead><tbody id="ct-hypothesis-body"></tbody></table></div></div><details class="panel ct-details"><summary>Every copied callsign</summary><div class="table-wrap"><table><thead><tr><th>Expected</th><th>Copied</th><th>Waveform</th><th>Experiment</th><th>TTS voice</th><th>Spelling</th><th>Channel</th><th>Plays / complete</th><th>Time</th><th>Speech-likeness</th></tr></thead><tbody id="ct-detail"></tbody></table></div></details>
+    </div>
+    <div id="ct-history" class="panel ct-details"><h2>Saved sessions</h2><p class="muted">Every submitted trial is saved on the desktop. Resume a blind session or end it early to see partial scores. Unanswered trials are not counted as errors.</p><div class="table-wrap"><table><thead><tr><th>Last saved</th><th>Status</th><th>DSP revision</th><th>Speech source</th><th>Power</th><th>Trials</th><th>Exact calls</th><th>First play correct</th><th></th></tr></thead><tbody id="ct-history-body"></tbody></table></div></div>
+  </section>
+  <section id="results" class="view" hidden>
+    <div class="page-heading"><div><h1>Benchmark results</h1><p>Aggregate ASR and waveform metrics for saved experiments.</p></div><button id="csv" class="secondary">Export CSV</button></div>
+    <div id="result-stats" class="stat-grid"></div>
+    <div class="panel settings result-controls"><label>Experiment<select id="result-run"></select></label><label>Condition<select id="result-condition"></select></label><label>Sort by<select id="result-sort"><option value="mode">Waveform</option><option value="wer">Word error rate</option><option value="cer">Character error rate</option><option value="tx_papr_db">PAPR</option><option value="tx_obw99_hz">Bandwidth</option></select></label></div>
+    <div class="panel table-wrap"><table><thead><tr><th>Waveform</th><th>Channel</th><th>WER</th><th>CER</th><th>PAPR</th><th>99% BW</th><th>Chirp BER</th><th>Clips</th></tr></thead><tbody id="results-body"></tbody></table><div class="table-note">WER is uncapped. High or missing intelligibility scores are not hidden. Chirp BER uses known event timing, not full synchronization.</div></div>
+    <div id="timing-panel" class="panel" hidden><h2>Streaming deadlines</h2><div id="timing-stats" class="stat-grid"></div></div>
+  </section>
+</main>
+<footer>Experimental software · public speech corpus · simulated channels only</footer>
+</body></html>

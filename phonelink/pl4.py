@@ -30,7 +30,8 @@ VERSION = 1
 START = 0x20
 END = 0x10
 PARITY = 0x08
-RESERVED = 0x07
+STRIDED = 0x04  # packet content is every k-th latent from start_frame, not contiguous
+RESERVED = 0x03
 HEAD = struct.Struct(">BBBB")   # version/flags, utterance, index, k
 DESC = struct.Struct(">BHBH")   # codec id, codebook tag, parity count, codec frames
 START_FRAME = struct.Struct(">H")
@@ -66,6 +67,7 @@ class Segment:
     start_frame: int
     words: tuple[int, ...]
     recovered: bool
+    stride: int = 1  # latent step between consecutive words (k when STRIDED)
 
 
 @dataclass(frozen=True)
@@ -131,8 +133,15 @@ def _split(units: list[Unit], bits: int, cap_first: int, cap_rest: int,
 
 
 def packetize(units: list[Unit], *, bits: int, codec_id: int, codebook_tag: int,
-              utterance: int, mtu: int = 64, parity: int = 0) -> list[bytes]:
-    """Frame one utterance. Returns data packets then parity packets."""
+              utterance: int, mtu: int = 64, parity: int = 0,
+              interleave: bool = False) -> list[bytes]:
+    """Frame one utterance. Returns data packets then parity packets.
+
+    With `interleave`, unit ``t`` rides in packet ``t % k`` (stride layout,
+    STRIDED flag set) so one lost codeword costs scattered single latents
+    instead of a contiguous hole; the descriptor also goes into packet
+    ``k//2``. Without it the layout is contiguous as before.
+    """
     if not 8 <= bits <= 32:
         raise ValueError("bits must be 8..32")
     if not units:
@@ -144,7 +153,35 @@ def packetize(units: list[Unit], *, bits: int, codec_id: int, codebook_tag: int,
         raise ValueError("MTU too small or too large")
     cap_rest = mtu - overhead
     cap_desc = cap_rest - DESC.size
-    groups = _split(list(units), bits, cap_desc, cap_rest, cap_desc)
+    units = list(units)
+    if not interleave:
+        groups = _split(units, bits, cap_desc, cap_rest, cap_desc)
+        desc_at = {0, len(groups) - 1}
+        strided = False
+        starts: list[int] | None = None
+    else:
+        k = len(_split(units, bits, cap_desc, cap_rest, cap_desc))
+        k = min(max(k, 1), len(units))
+        while True:
+            shares: list[list[Unit]] = [[] for _ in range(k)]
+            for i, u in enumerate(units):
+                shares[i % k].append(u)
+            desc_at = set([0, k // 2, k - 1])
+            ok = True
+            for g, share in enumerate(shares):
+                if _nbytes(len(share), bits) > (cap_desc if g in desc_at else cap_rest):
+                    ok = False
+                    break
+            if ok:
+                break
+            k += 1
+        groups = shares
+        strided = True
+        prefix, starts = 0, []
+        for i, u in enumerate(units):
+            if i % k == len(starts):
+                starts.append(prefix)
+            prefix += u.frames
     k = len(groups)
     if k > 255 or k + parity > rs.MAX_PACKETS:
         raise ValueError("utterance too long for one PL4 burst; split it")
@@ -155,15 +192,20 @@ def packetize(units: list[Unit], *, bits: int, codec_id: int, codebook_tag: int,
     payloads = []
     start = 0
     for i, group in enumerate(groups):
+        if starts is not None:
+            start = starts[i]
         content = START_FRAME.pack(start)
-        if i == 0 or i == k - 1:
+        if i in desc_at:
             content += desc
         content += pack_words((u.word for u in group), bits)
         payloads.append(bytes([len(content)]) + content)
-        start += sum(u.frames for u in group)
+        if starts is None:
+            start += sum(u.frames for u in group)
     packets = []
     for i, payload in enumerate(payloads):
         flags = (START if i == 0 else 0) | (END if i == k - 1 else 0)
+        if strided:
+            flags |= STRIDED
         packets.append(HEAD.pack((VERSION << 6) | flags, utterance, i, k) + payload)
     for j, row in enumerate(rs.encode(payloads, parity)):
         packets.append(HEAD.pack((VERSION << 6) | PARITY, utterance, k + j, k) + row)
@@ -183,7 +225,7 @@ def parse(packet: bytes) -> tuple[Header, bytes]:
     is_parity = bool(b0 & PARITY)
     if is_parity != (index >= k):
         raise ValueError("PARITY flag disagrees with packet index")
-    return Header(b0 & 0x38, utterance, index, k), bytes(packet[HEAD.size:])
+    return Header(b0 & 0x3C, utterance, index, k), bytes(packet[HEAD.size:])
 
 
 def reassemble(packets: Iterable[bytes], *, bits: int,
@@ -192,6 +234,7 @@ def reassemble(packets: Iterable[bytes], *, bits: int,
     rejected = duplicates = 0
     chosen_k: int | None = None
     by_index: dict[int, bytes] = {}
+    sflags: dict[int, int] = {}
     for raw in packets:
         try:
             head, payload = parse(raw)
@@ -211,6 +254,7 @@ def reassemble(packets: Iterable[bytes], *, bits: int,
             duplicates += 1
             continue
         by_index[head.index] = payload
+        sflags[head.index] = head.flags
     if chosen_k is None:
         return Utterance(utterance or 0, 0, None, (), (), 0, False, rejected, duplicates)
     k = chosen_k
@@ -227,6 +271,8 @@ def reassemble(packets: Iterable[bytes], *, bits: int,
             recovered = set(range(k)) - set(data)
             data = dict(enumerate(rows))
             parity_used = True
+    strided_mode = any(f & STRIDED for f in sflags.values())
+    desc_positions = {0, k // 2, k - 1} if strided_mode else {0, k - 1}
     descriptor = None
     segments = []
     missing = [i for i in range(k) if i not in data]
@@ -234,7 +280,7 @@ def reassemble(packets: Iterable[bytes], *, bits: int,
         payload = data[i]
         n = payload[0]
         content = payload[1:1 + n]
-        has_desc = i == 0 or i == k - 1
+        has_desc = i in desc_positions
         need = START_FRAME.size + (DESC.size if has_desc else 0)
         if len(content) != n or n < need:
             missing.append(i)
@@ -246,7 +292,9 @@ def reassemble(packets: Iterable[bytes], *, bits: int,
             if descriptor is None:
                 descriptor = Descriptor(*DESC.unpack_from(content, at))
             at += DESC.size
+        seg_stride = k if (sflags.get(i, STRIDED if strided_mode else 0)
+                           & STRIDED) else 1
         segments.append(Segment(i, start, tuple(unpack_words(content[at:], bits)),
-                                i in recovered))
+                                i in recovered, seg_stride))
     return Utterance(utterance, k, descriptor, tuple(segments), tuple(sorted(missing)),
                      received, parity_used, rejected, duplicates)
