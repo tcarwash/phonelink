@@ -577,6 +577,14 @@ class CCodec(nn.Module):
             erased = torch.zeros(q.shape[:2], dtype=torch.bool, device=q.device)
         return self.dec(q, erased, self._film(q, erased, spk_vec))
 
+    @torch.no_grad()
+    def decode_soft(self, q_soft, uncertainty=None, spk_vec=None):
+        """Decode continuous soft FSQ expectations `q_soft` (B, L, D) with per-frame
+        or per-dim `uncertainty` in [0, 1] (0 = exact CRC-verified, 1 = completely erased)."""
+        if uncertainty is None:
+            uncertainty = torch.zeros(q_soft.shape[:2], dtype=q_soft.dtype, device=q_soft.device)
+        return self.dec(q_soft, uncertainty, self._film(q_soft, uncertainty, spk_vec))
+
 
 def distortion_loss(y_true, y_pred, flux_w: float = 0.0):
     """RADE's feature loss (radae_base.distortion_loss, 20-feature case),

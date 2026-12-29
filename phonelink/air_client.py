@@ -811,10 +811,10 @@ class PhonelinkAirState:
             self._decode_rx_burst(burst)
 
     def _on_soft_rescue(self, res: SoftRescueResult) -> None:
-        self._decode_rx_burst(
-            res.burst,
-            rescue_tag=f"Turbo-RX {res.std_ok}->{res.rescued_ok}/{res.n_data_cw}",
-        )
+        tag = f"Turbo-RX {res.std_ok}->{res.rescued_ok}/{res.n_data_cw}"
+        if res.soft_bit_llrs is not None:
+            tag += " + soft fade"
+        self._decode_rx_burst(res.burst, rescue_tag=tag, soft_bit_llrs=res.soft_bit_llrs)
 
     def _flush_loop(self) -> None:
         while True:
@@ -935,7 +935,7 @@ class PhonelinkAirState:
             self._best_burst_pkts[burst_id] = (now, rx_pkts)
             return True
 
-    def _decode_rx_burst(self, burst, *, rescue_tag: str | None = None) -> None:
+    def _decode_rx_burst(self, burst, *, rescue_tag: str | None = None, soft_bit_llrs: np.ndarray | None = None) -> None:
         try:
             if isinstance(burst, AcousticBurst):
                 if not self._should_accept_burst(burst.burst_id, burst.rx_pkts):
@@ -949,11 +949,28 @@ class PhonelinkAirState:
                 m, cfg = entry
 
                 if rescue_tag is not None:
+                    import torch
                     t0 = time.perf_counter()
-                    dec = StreamingCCodecDecoder(m, device="cpu")
-                    feats = dec.push_indices(burst.idx, erased=burst.erased)
-                    tail = dec.flush()
-                    all_f = np.concatenate([feats, tail], axis=0) if len(feats) else tail
+                    if soft_bit_llrs is not None:
+                        from .turbo_prior import bit_llrs_to_dim_probs_nd
+                        probs = bit_llrs_to_dim_probs_nd(soft_bit_llrs).reshape(len(soft_bit_llrs), burst.dims, 8)
+                        fsq_vals = m.fsq.from_indices(
+                            torch.arange(8).view(8, 1).expand(8, burst.dims)
+                        )[:, 0].cpu().numpy()
+                        q_soft = (probs * fsq_vals[None, None, :]).sum(axis=-1).astype(np.float32)
+                        var_q = (probs * (fsq_vals[None, None, :] - q_soft[:, :, None]) ** 2).sum(axis=-1)
+                        uncert = np.clip(var_q.mean(axis=-1) / 0.33, 0.0, 1.0).astype(np.float32)
+                        # Exact 0.0 uncertainty for CRC-verified frames
+                        uncert[~burst.erased] = 0.0
+                        all_f = m.decode_soft(
+                            torch.from_numpy(q_soft).unsqueeze(0),
+                            torch.from_numpy(uncert).unsqueeze(0),
+                        )[0].cpu().numpy()
+                    else:
+                        dec = StreamingCCodecDecoder(m, device="cpu")
+                        feats = dec.push_indices(burst.idx, erased=burst.erased)
+                        tail = dec.flush()
+                        all_f = np.concatenate([feats, tail], axis=0) if len(feats) else tail
                     with StreamingFARGANSynthesizer() as syn:
                         p1 = syn.push_features(all_f)
                         p2 = syn.flush()
@@ -972,7 +989,7 @@ class PhonelinkAirState:
                             "rx_pkts": burst.rx_pkts, "n_pkts": burst.n_pkts,
                             "reconstructed_frac": round(burst.reconstructed_frac, 3),
                             "decode_ms": dt_ms,
-                            "voice_used": "Neutral 0-bit RX",
+                            "voice_used": "Neutral 0-bit RX (Soft Fade)" if soft_bit_llrs is not None else "Neutral 0-bit RX",
                             "streamed_live": False,
                             "wav_b64": wav_b64,
                         })

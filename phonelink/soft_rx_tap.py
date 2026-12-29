@@ -154,6 +154,7 @@ class SoftRescueResult:
     from_call: str | None
     snr_db: float
     submode: str
+    soft_bit_llrs: np.ndarray | None = None  # (L, D, 3) full-column soft LLRs after Turbo-JSCD
 
 
 def rescue_phonlink_burst_audio(
@@ -345,7 +346,11 @@ def rescue_phonlink_burst_audio(
     frames_final, _ = kisslink.unpack_frames(locked_pay, list(locked_ok))
     a3_final = [f for f, _cmd in frames_final if len(f) >= 7 and f[0] == MAGIC_ACOUSTIC_ZFREE]
     burst = unpack_acoustic_packets(a3_final, from_call=from_call, snr_db=snr_val)
-    return SoftRescueResult(burst, std_ok_count, int(locked_ok.sum()), n_data, from_call, snr_val, spec.name)
+    final_llrs = locked_llrs(best_post)[cw_of, pos_of] if not locked_ok.all() else None
+    return SoftRescueResult(
+        burst, std_ok_count, int(locked_ok.sum()), n_data, from_call, snr_val, spec.name,
+        soft_bit_llrs=final_llrs,
+    )
 
 
 class SoftRxAudioTap:

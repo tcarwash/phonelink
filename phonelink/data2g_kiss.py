@@ -267,7 +267,14 @@ class Data2GKissClient:
         if not self.connected or self._kiss_sock is None or self.port_num is None:
             raise RuntimeError("Data2G KISS client not connected")
         blob = b"".join(kiss_encode(self.port_num, f, cmd=0) for f in frames)
-        self._kiss_sock.sendall(blob)
+        try:
+            self._kiss_sock.sendall(blob)
+        except OSError as e:
+            self.connected = False
+            raise RuntimeError(
+                f"Data2G KISS socket closed ({e}). Check that Data2G is running and listening on "
+                f"{self.host}:{self.kiss_port}, then click 'Apply / Connect & Save Settings'."
+            ) from e
 
     def _send_cmd(self, cmd: str, *, wait_for_ok: bool, timeout: float = 3.0) -> list[str]:
         with self._cmd_lock:

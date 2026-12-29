@@ -44,7 +44,13 @@ class StreamingFARGANExtractor:
     """Live 16 kHz mono int16 PCM -> 100 Hz (N, 20) float32 FARGAN features."""
 
     def __init__(self, binary: Path = LPCNET_DEMO):
+        if not Path(binary).is_file():
+            raise RuntimeError(
+                f"FARGAN binary not found at {binary}. "
+                "Acoustic codecs (r8_225/r9_150) require the built lpcnet_demo binary."
+            )
         prefix = ["stdbuf", "-i0", "-o0"] if shutil.which("stdbuf") else []
+        self._binary = Path(binary)
         self._proc = subprocess.Popen(
             [*prefix, str(binary), "-features", "-", "-"],
             stdin=subprocess.PIPE,
@@ -71,8 +77,14 @@ class StreamingFARGANExtractor:
         for s in range(0, n_frames, step):
             e = min(n_frames, s + step)
             chunk = arr[s * PCM_FRAME_SAMPLES:e * PCM_FRAME_SAMPLES]
-            self._proc.stdin.write(chunk.tobytes())
-            self._proc.stdin.flush()
+            try:
+                self._proc.stdin.write(chunk.tobytes())
+                self._proc.stdin.flush()
+            except BrokenPipeError as e:
+                raise RuntimeError(
+                    f"lpcnet_demo ({self._binary}) exited unexpectedly while extracting features. "
+                    "Verify the binary runs standalone: lpcnet_demo -features - -"
+                ) from e
             raw = _read_exact(self._proc.stdout, (e - s) * FEAT_FRAME_BYTES)
             outs.append(np.frombuffer(raw, dtype=np.float32).reshape(-1, NB_TOTAL)[:, :NB_USED].copy())
         return np.concatenate(outs, axis=0)
