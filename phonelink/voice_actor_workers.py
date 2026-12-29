@@ -54,9 +54,13 @@ for line in sys.stdin:
             initial_prompt=req.get("prompt"),
             word_timestamps=True,
             condition_on_previous_text=False,
-            vad_filter=False,
+            # Silence, hum and clicks otherwise come back as confident text (stock
+            # subtitle lines, or words echoed from the prompt) and go on air.
+            vad_filter=True,
+            # Bound the retries: the default six-step fallback can stall for tens of seconds.
+            temperature=[0.0, 0.4],
         )
-        segs = list(segs)
+        segs = [s for s in segs if s.no_speech_prob <= 0.5]
         txt = " ".join(s.text.strip() for s in segs).strip()
         probs = [float(w.probability) for s in segs for w in (s.words or [])]
         resp = {

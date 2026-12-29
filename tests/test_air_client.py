@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import sys
+import threading
 from pathlib import Path
 import numpy as np
 
@@ -16,6 +17,7 @@ from phonelink.data2g_kiss import (
     kiss_encode,
     parse_bcast_status,
 )
+from phonelink.air_client import LiveVoiceActorTxSession
 from phonelink.air_proto import (
     AcousticBurst,
     BurstReassembler,
@@ -121,6 +123,34 @@ def test_voice_actor_huffman_ipa_and_loopback_reassembly():
     tr.send_frames(pkts)
     assert len(received) == 1 and isinstance(received[0], VoiceActorBurst)
     assert received[0].ipa_ids == ids and received[0].from_call == "W1AW"
+
+
+def test_voice_actor_slow_transcription_never_sends_after_finish():
+    release = threading.Event()
+
+    class SlowPool:
+        def transcribe_pcm16(self, pcm, **kwargs):
+            release.wait(5.0)
+            return {"text": "late words", "dur": 1.0}
+
+        def phonemize(self, text):
+            return [1, 2, 3]
+
+    sent = []
+    sess = LiveVoiceActorTxSession(
+        SlowPool(), mtu=64, live_tx=True, nato=False, next_burst_id=lambda: 1,
+        on_send_phrase=lambda pkts, text, tx_r: sent.append(text), finish_timeout_s=0.2,
+    )
+    sess.push_pcm(np.full(16000, 4000, dtype=np.int16))
+    try:
+        sess.finish()
+    except RuntimeError as e:
+        assert "dropped" in str(e)
+    else:
+        raise AssertionError("finish() should report the dropped tail")
+    release.set()
+    sess._worker.join(5.0)
+    assert not sess._worker.is_alive() and sent == []
 
 
 def test_models_dir_env_discovery(tmp_path, monkeypatch):

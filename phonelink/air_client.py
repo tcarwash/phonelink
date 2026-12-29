@@ -353,7 +353,10 @@ class LiveVoiceActorTxSession:
         min_phrase_s: float = 1.4,
         max_phrase_s: float = 5.5,
         pause_s: float = 0.36,
+        finish_timeout_s: float = 30.0,
     ):
+        self.finish_timeout_s = float(finish_timeout_s)
+        self._send_lock = threading.Lock()
         self.pool = pool
         self.mtu = int(mtu)
         self.live_tx = bool(live_tx)
@@ -422,6 +425,13 @@ class LiveVoiceActorTxSession:
         pkts = pack_voice_actor_packets(ipa_ids, tempo_code=tc, mtu=self.mtu, burst_id=bid)
         wb = sum(len(p) for p in pkts)
 
+        # Held through the send so that finish() cannot give up in between.
+        with self._send_lock:
+            if self._cancel.is_set():
+                return
+            self._record_and_send(pkts, wb, text, tx_r, ipa_ids)
+
+    def _record_and_send(self, pkts: list[bytes], wb: int, text: str, tx_r: dict, ipa_ids: list[int]) -> None:
         with self._lock:
             self.phrases_encoded += 1
             self.texts.append(text)
@@ -503,7 +513,15 @@ class LiveVoiceActorTxSession:
     def finish(self) -> tuple[list[bytes], dict]:
         t0 = time.perf_counter()
         self._q.put(None)
-        self._worker.join(timeout=30.0)
+        self._worker.join(timeout=self.finish_timeout_s)
+        if self._worker.is_alive():
+            # Never key the radio after the caller has been told the over is finished.
+            with self._send_lock:
+                self._cancel.set()
+            raise RuntimeError(
+                f"Transcription took over {self.finish_timeout_s:.0f} s; "
+                f"the unsent end of this over was dropped ({self.pkts_sent} pkts already sent)"
+            )
         flush_ms = round((time.perf_counter() - t0) * 1000, 1)
         if self._error is not None:
             raise self._error
