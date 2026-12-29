@@ -1,0 +1,11 @@
+# Core dependencies for Phonelink Radio Desktop PTT Client (Linux / macOS / Windows)
+numpy>=1.24
+scipy>=1.10
+torch>=2.1
+sounddevice>=0.4.6
+
+# Optional: Voice-Actor IPA (~88 bps, 24 kHz) — uncomment to install in the same venv
+# faster-whisper>=1.1.0
+# onnxruntime>=1.18.0
+# phonemizer>=3.2.1
+# espeakng-loader>=0.2.4

@@ -220,14 +220,19 @@ class NativeMicRecorder:
 class NativeAudioPlayer:
     """Gapless streaming 16 kHz mono int16 speaker output (sounddevice or PipeWire/PulseAudio)."""
 
-    def __init__(self, device_id: str | None = None, sample_rate: int = 16000):
+    def __init__(self, device_id: str | None = None, sample_rate: int = 16000, gain: float = 1.0):
         self.device_id = device_id
         self.sample_rate = int(sample_rate)
+        self.gain = float(gain)
         self._lock = threading.Lock()
         self._proc: subprocess.Popen | None = None
         self._sd_stream = None
         self._buf = deque()
         self._buf_rem = np.zeros(0, dtype=np.int16)
+
+    def set_gain(self, gain: float) -> None:
+        with self._lock:
+            self.gain = max(0.0, min(2.0, float(gain)))
 
     def set_device(self, device_id: str | None) -> None:
         with self._lock:
@@ -287,6 +292,8 @@ class NativeAudioPlayer:
         if len(arr) == 0:
             return
         with self._lock:
+            if self.gain != 1.0:
+                arr = np.clip(np.round(arr.astype(np.float32) * self.gain), -32768, 32767).astype(np.int16)
             self._ensure_open_unlocked()
             if self._sd_stream is not None:
                 self._buf.append(arr.copy())

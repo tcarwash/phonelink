@@ -11,18 +11,17 @@ Features:
 - Connects to unmodified local Data2G v1.0 (TCP 127.0.0.1:8300 cmd + 8100 KISS)
   using named broadcast group `PHONELINK` (`BCAST OPEN PHONELINK FROM <CALL>`),
   OR runs in safe `Loopback (Dry Run)` mode with adjustable packet loss %.
-- True real-time streaming encode & streaming decode for acoustic codecs
-  (`r8_225` 225 bps, `r9_150` 150 bps):
-  * Streaming TX (`LiveStreamTxSession`): encodes live 16 kHz mic audio in real
-    time while speaking (~7x RT on CPU, 320 ms lookahead), optionally transmitting
-    exact-MTU `0xA3` blocks live mid-over without waiting for PTT release.
-  * Streaming RX (`LiveStreamRxSession`): keeps persistent Conformer + FARGAN
-    vocoder state across consecutive blocks and streams 16 kHz PCM chunks straight
-    to the speaker (<60 ms first-audio latency, zero inter-block clicks).
+- True real-time streaming encode & streaming decode for BOTH codec families:
+  1. Voice-Actor IPA (`~88 bps`, 24 kHz KittenTTS + 1 KB OOB voice packs):
+     * Persistent warm Whisper-small.en TX & KittenTTS RX workers (~300 ms/phrase).
+     * Pause-triggered phrase streaming (`LiveVoiceActorTxSession`): detects natural
+       pauses while you speak, packs each phrase into ~1 Data2G codeword (`0x63`),
+       and streams live out of the receiver's speaker!
+  2. Acoustic Streaming (`r8_225` 225 bps, `r9_150` 150 bps):
+     * Frame-level streaming (`LiveStreamTxSession` / `LiveStreamRxSession`):
+       320 ms lookahead Conformer + persistent FARGAN vocoder (~7x RT on CPU).
 - Optional read-only `SoftRxAudioTap`: passively taps RX radio audio at 12 kHz
   and runs Turbo-JSCD rescue on failed `0xA3` codewords without modifying Data2G.
-- Optional Voice-Actor IPA (`~88 bps`): local Whisper TX -> `0x63` Huffman IPA
-  -> zero-espeak 24 kHz KittenTTS RX with out-of-band 1 KB voice packs.
 - Human-authorized TX only (never transmits automatically).
 """
 from __future__ import annotations
@@ -49,7 +48,6 @@ import numpy as np
 from .air_proto import (
     AcousticBurst,
     BurstReassembler,
-    TEMPO_LEVELS,
     VoiceActorBurst,
     pack_acoustic_block,
     pack_voice_actor_packets,
@@ -72,12 +70,13 @@ from .data2g_kiss import (
 from .paths import (
     find_codec_checkpoints,
     find_kitten_python,
-    find_kitten_repo,
     find_kitten_snapshot,
     find_prior_checkpoints,
     find_voice_python,
 )
+from .settings import append_qso_log
 from .soft_rx_tap import SoftRescueResult, SoftRxAudioTap, data2g_available
+from .voice_actor_workers import WarmVoiceActorPool
 
 NATO_PROMPT = (
     "Alfa Bravo Charlie Delta Echo Foxtrot Golf Hotel India Juliett Kilo Lima "
@@ -102,7 +101,7 @@ def voice_actor_available() -> bool:
     return bool(find_voice_python() and find_kitten_python() and find_kitten_snapshot())
 
 
-def pcm16_to_wav_b64(pcm: np.ndarray, sr: int) -> str:
+def pcm16_to_wav_bytes(pcm: np.ndarray, sr: int) -> bytes:
     arr = np.asarray(pcm, dtype=np.int16).reshape(-1)
     buf = io.BytesIO()
     with wave.open(buf, "wb") as wf:
@@ -110,7 +109,22 @@ def pcm16_to_wav_b64(pcm: np.ndarray, sr: int) -> str:
         wf.setsampwidth(2)
         wf.setframerate(sr)
         wf.writeframes(arr.tobytes())
-    return base64.b64encode(buf.getvalue()).decode("ascii")
+    return buf.getvalue()
+
+
+def pcm16_to_wav_b64(pcm: np.ndarray, sr: int) -> str:
+    return base64.b64encode(pcm16_to_wav_bytes(pcm, sr)).decode("ascii")
+
+
+def resample_pcm16(pcm: np.ndarray, src_sr: int, dst_sr: int) -> np.ndarray:
+    arr = np.asarray(pcm, dtype=np.int16).reshape(-1)
+    if src_sr == dst_sr or len(arr) == 0:
+        return arr
+    from math import gcd
+    from scipy.signal import resample_poly
+    g = gcd(src_sr, dst_sr)
+    y = resample_poly(arr.astype(np.float32) / 32768.0, dst_sr // g, src_sr // g)
+    return np.clip(np.round(y * 32767.0), -32768, 32767).astype(np.int16)
 
 
 def wav_bytes_to_16k_int16(wav_bytes: bytes) -> np.ndarray:
@@ -125,12 +139,8 @@ def wav_bytes_to_16k_int16(wav_bytes: bytes) -> np.ndarray:
         arr = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
         if ch > 1:
             arr = arr.reshape(-1, ch).mean(axis=1)
-        if sr != 16000:
-            from math import gcd
-            from scipy.signal import resample_poly
-            g = gcd(sr, 16000)
-            arr = resample_poly(arr, 16000 // g, sr // g)
-        return np.clip(np.round(arr * 32767.0), -32768, 32767).astype(np.int16)
+        pcm = np.clip(np.round(arr * 32767.0), -32768, 32767).astype(np.int16)
+        return resample_pcm16(pcm, sr, 16000)
     if shutil.which("sox"):
         with tempfile.NamedTemporaryFile(suffix=".wav") as f_in:
             f_in.write(wav_bytes)
@@ -143,128 +153,12 @@ def wav_bytes_to_16k_int16(wav_bytes: bytes) -> np.ndarray:
     raise RuntimeError(f"Unsupported WAV format (sr={sr}, ch={ch}, sw={sw})")
 
 
-def _whisper_tx_transcribe(wav_bytes: bytes, nato: bool = False) -> dict:
-    """Run local cached Whisper-small.en on 16 kHz WAV bytes."""
-    voice_py = find_voice_python()
-    if not voice_py:
-        raise RuntimeError("Voice-Actor TX requires faster-whisper (set PHONELINK_VOICE_PYTHON or install faster-whisper)")
-    with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tf:
-        tf.write(wav_bytes)
-        tpath = tf.name
-    code = """
-import json, sys, numpy as np
-from faster_whisper import WhisperModel, decode_audio
-req = json.loads(sys.stdin.read())
-m = WhisperModel("small.en", device="cpu", compute_type="int8", cpu_threads=4, local_files_only=True)
-a = decode_audio(req["path"], sampling_rate=16000)
-dur = len(a) / 16000.0
-segs, _ = m.transcribe(a, beam_size=3, initial_prompt=req["prompt"],
-                       word_timestamps=True, condition_on_previous_text=False)
-segs = list(segs)
-txt = " ".join(s.text.strip() for s in segs).strip()
-probs = [float(w.probability) for s in segs for w in (s.words or [])]
-print(json.dumps({
-    "text": txt, "dur": round(dur, 3),
-    "mean_prob": round(float(np.mean(probs)), 3) if probs else 0.0,
-    "min_prob": round(float(np.min(probs)), 3) if probs else 0.0,
-    "low_conf": sum(1 for p in probs if p < 0.6),
-}))
-"""
-    try:
-        p = subprocess.run(
-            [voice_py, "-c", code],
-            input=json.dumps({"path": tpath, "prompt": NATO_PROMPT if nato else None}),
-            text=True, capture_output=True, check=True, timeout=60,
-        )
-        return json.loads(p.stdout)
-    finally:
-        Path(tpath).unlink(missing_ok=True)
-
-
-def _kitten_phonemize(text: str) -> list[int]:
-    kitten_py = find_kitten_python()
-    if not kitten_py:
-        raise RuntimeError("Voice-Actor requires phonemizer + KittenTTS (set PHONELINK_KITTEN_PYTHON)")
-    kitten_repo = find_kitten_repo()
-    repo_line = f"sys.path.insert(0, {str(kitten_repo)!r})\n" if kitten_repo else ""
-    code = f"""
-import json, os, sys
-{repo_line}import espeakng_loader, phonemizer
-from phonemizer.backend.espeak.wrapper import EspeakWrapper
-EspeakWrapper.set_library(espeakng_loader.get_library_path())
-os.environ['ESPEAK_DATA_PATH'] = espeakng_loader.get_data_path()
-if hasattr(EspeakWrapper, 'set_data_path'):
-    EspeakWrapper.set_data_path(espeakng_loader.get_data_path())
-try:
-    from kittenml.kittentts_legacy.onnx_model import TextCleaner, basic_english_tokenize
-except ImportError:
-    from kittentts.onnx_model import TextCleaner, basic_english_tokenize
-phon = phonemizer.backend.EspeakBackend(language='en-us', preserve_punctuation=True, with_stress=True)
-cleaner = TextCleaner()
-t = json.loads(sys.stdin.read())
-p = phon.phonemize([t if t.strip() else '.'])[0]
-print(json.dumps(cleaner(' '.join(basic_english_tokenize(p)))))
-"""
-    p = subprocess.run(
-        [kitten_py, "-c", code],
-        input=json.dumps(text), text=True, capture_output=True, check=True, timeout=30,
-    )
-    return json.loads(p.stdout)
-
-
-def _kitten_rx_synthesize(ipa_ids: list[int], voice_key: str, tempo_code: int) -> str:
-    """Zero-espeak RX KittenTTS ONNX synthesis -> base64 24 kHz WAV."""
-    kitten_py = find_kitten_python()
-    snap = find_kitten_snapshot()
-    if not kitten_py or not snap:
-        raise RuntimeError("Voice-Actor RX requires onnxruntime + local KittenTTS snapshot (set PHONELINK_KITTEN_MODEL_DIR)")
-    speed_mult = TEMPO_LEVELS[tempo_code & 3]
-    code = f"""
-import base64, io, json, sys, wave
-from pathlib import Path
-import numpy as np, onnxruntime as ort
-req = json.loads(sys.stdin.read())
-snap = Path({str(snap)!r})
-cfg = json.loads((snap / 'config.json').read_text())
-voices = np.load(snap / 'voices.npz')
-onnx_files = sorted(snap.glob('*.onnx'))
-sess = ort.InferenceSession(str(onnx_files[0]), providers=['CPUExecutionProvider'])
-toks = req['ids']
-vk = req['voice']
-inp = np.array([[0] + toks + [10, 0]], dtype=np.int64)
-ref_id = min(len(toks), voices[vk].shape[0] - 1)
-style = voices[vk][ref_id:ref_id + 1].astype(np.float32)
-sp = float(cfg['speed_priors'].get(vk, 1.0)) * float(req['speed'])
-audio = sess.run(None, {{'input_ids': inp, 'style': style, 'speed': np.array([sp], dtype=np.float32)}})[0]
-audio = audio[..., :-5000] if len(audio) > 6000 else audio
-audio = audio / max(float(np.max(np.abs(audio))), 1e-9) * 0.85
-pcm = np.clip(np.round(audio * 32767.0), -32768, 32767).astype(np.int16)
-buf = io.BytesIO()
-with wave.open(buf, 'wb') as wf:
-    wf.setnchannels(1); wf.setsampwidth(2); wf.setframerate(24000); wf.writeframes(pcm.tobytes())
-print(base64.b64encode(buf.getvalue()).decode('ascii'))
-"""
-    p = subprocess.run(
-        [kitten_py, "-c", code],
-        input=json.dumps({"ids": ipa_ids, "voice": voice_key, "speed": speed_mult}),
-        text=True, capture_output=True, check=True, timeout=30,
-    )
-    return p.stdout.strip()
-
-
 # ---------------------------------------------------------------------------
-# Real-time Streaming TX & RX Sessions
+# 1. Real-time Acoustic Streaming TX & RX Sessions (Frame-level, 320 ms)
 # ---------------------------------------------------------------------------
 
 class LiveStreamTxSession:
-    """Real-time acoustic streaming encoder driven by live 16 kHz mic PCM chunks.
-
-    Encodes continuously in a background thread while the operator talks (~7x RT
-    on CPU). When `live_tx=True`, packs and transmits exact-MTU `0xA3` blocks as
-    soon as `block_cws` codewords of latents accumulate — zero waiting for PTT
-    release. When `live_tx=False` (Preview mode), still pre-encodes live while
-    talking so PTT release finishes in ~20 ms.
-    """
+    """Real-time acoustic streaming encoder driven by live 16 kHz mic PCM chunks."""
 
     def __init__(
         self,
@@ -342,31 +236,25 @@ class LiveStreamTxSession:
         self._lat_pending = [merged] if len(merged) else []
 
     def _run(self) -> None:
-        # Process mic audio in 320 ms (5120-sample = 4-latent) batches for snappy CPU efficiency
         step_samples = max(160 * self.stride, 5120)
         try:
             while not self._cancel.is_set():
                 item = self._q.get()
                 if item is None:
                     break
-                if len(self._pcm_pending):
-                    self._pcm_pending = np.concatenate([self._pcm_pending, item])
-                else:
-                    self._pcm_pending = item
+                self._pcm_pending = np.concatenate([self._pcm_pending, item]) if len(self._pcm_pending) else item
                 if len(self._pcm_pending) >= step_samples:
                     feats = self._ext.push_pcm(self._pcm_pending)
                     self._pcm_pending = np.zeros(0, dtype=np.int16)
                     if len(feats):
-                        idx = self._enc.push_features(feats)
-                        self._emit_latents(idx)
+                        self._emit_latents(self._enc.push_features(feats))
             if not self._cancel.is_set():
                 if len(self._pcm_pending):
                     feats = self._ext.push_pcm(self._pcm_pending)
                     self._pcm_pending = np.zeros(0, dtype=np.int16)
                     if len(feats):
                         self._emit_latents(self._enc.push_features(feats))
-                tail = self._enc.flush()
-                self._emit_latents(tail)
+                self._emit_latents(self._enc.flush())
                 if self.live_tx and self._lat_pending:
                     rem = np.concatenate(self._lat_pending, axis=0)
                     self._lat_pending = []
@@ -388,6 +276,7 @@ class LiveStreamTxSession:
     def stats(self) -> dict:
         with self._lock:
             return {
+                "kind": "acoustic",
                 "dur_s": round(self.samples_in / 16000.0, 1),
                 "latents": self.latents_encoded,
                 "blocks_sent": self.blocks_sent,
@@ -398,7 +287,6 @@ class LiveStreamTxSession:
             }
 
     def finish(self) -> tuple[list[bytes], dict]:
-        """Finish recording, flush final 320 ms lookahead tail, return (preview_pkts, info)."""
         t0 = time.perf_counter()
         self._q.put(None)
         self._worker.join(timeout=15.0)
@@ -410,18 +298,13 @@ class LiveStreamTxSession:
             raise RuntimeError("Recording too short (< 80 ms)")
 
         if self.live_tx:
-            info = {
-                "codec": self.codec_key,
-                "dur_s": round(dur_s, 2),
-                "n_pkts": self.pkts_sent,
-                "blocks": self.blocks_sent,
+            return [], {
+                "codec": self.codec_key, "dur_s": round(dur_s, 2),
+                "n_pkts": self.pkts_sent, "blocks": self.blocks_sent,
                 "wire_bytes": self.wire_bytes,
                 "wire_bps": round(self.wire_bytes * 8 / max(dur_s, 0.1), 1),
-                "enc_ms": flush_ms,
-                "streamed": True,
-                "transmitted": True,
+                "enc_ms": flush_ms, "streamed": True, "transmitted": True,
             }
-            return [], info
 
         all_idx = np.concatenate(self._all_latents, axis=0)
         all_pkts: list[bytes] = []
@@ -431,18 +314,227 @@ class LiveStreamTxSession:
                 pack_acoustic_block(all_idx[s:s + 120], mtu=self.mtu, burst_id=bid, stride=self.stride, zero_free=True)
             )
         wb = sum(len(p) for p in all_pkts)
-        info = {
-            "codec": self.codec_key,
-            "dur_s": round(dur_s, 2),
-            "n_pkts": len(all_pkts),
-            "blocks": (len(all_idx) + 119) // 120,
-            "wire_bytes": wb,
-            "wire_bps": round(wb * 8 / max(dur_s, 0.1), 1),
-            "enc_ms": flush_ms,
-            "streamed": True,
-            "transmitted": False,
+        return all_pkts, {
+            "codec": self.codec_key, "dur_s": round(dur_s, 2),
+            "n_pkts": len(all_pkts), "blocks": (len(all_idx) + 119) // 120,
+            "wire_bytes": wb, "wire_bps": round(wb * 8 / max(dur_s, 0.1), 1),
+            "enc_ms": flush_ms, "streamed": True, "transmitted": False,
         }
-        return all_pkts, info
+
+    def cancel(self) -> None:
+        self._cancel.set()
+        self._q.put(None)
+        self._worker.join(timeout=3.0)
+
+
+# ---------------------------------------------------------------------------
+# 2. Real-time Voice-Actor Phrase Streaming TX Session (~88 bps, warm workers)
+# ---------------------------------------------------------------------------
+
+class LiveVoiceActorTxSession:
+    """Pause-triggered phrase-level streaming TX for Voice-Actor IPA (~88 bps).
+
+    Listens to live 40 ms 16 kHz mic chunks while PTT is held. Whenever the
+    operator pauses briefly (~360 ms after >=1.4 s of speech) or reaches 5.5 s
+    continuous speech, transcribes that phrase via the warm Whisper worker,
+    phonemizes & Huffman-packs it into `0x63` KISS frames (~1 codeword/phrase!),
+    and transmits live mid-over (or pre-buffers for instant Preview on stop).
+    """
+
+    def __init__(
+        self,
+        pool: WarmVoiceActorPool,
+        *,
+        mtu: int,
+        live_tx: bool,
+        nato: bool,
+        next_burst_id: Callable[[], int],
+        on_send_phrase: Callable[[list[bytes], str, dict], None],
+        min_phrase_s: float = 1.4,
+        max_phrase_s: float = 5.5,
+        pause_s: float = 0.36,
+    ):
+        self.pool = pool
+        self.mtu = int(mtu)
+        self.live_tx = bool(live_tx)
+        self.nato = bool(nato)
+        self.next_burst_id = next_burst_id
+        self.on_send_phrase = on_send_phrase
+        self.min_phrase_samples = int(min_phrase_s * 16000)
+        self.max_phrase_samples = int(max_phrase_s * 16000)
+        self.pause_samples = int(pause_s * 16000)
+
+        self._q: queue.Queue[np.ndarray | None] = queue.Queue()
+        self._cancel = threading.Event()
+        self._lock = threading.Lock()
+        self._error: Exception | None = None
+
+        self.samples_in = 0
+        self.phrases_encoded = 0
+        self.pkts_sent = 0
+        self.wire_bytes = 0
+        self.texts: list[str] = []
+        self.mean_probs: list[float] = []
+        self.min_prob = 1.0
+        self.low_conf = 0
+        self.ipa_count = 0
+        self._preview_pkts: list[bytes] = []
+
+        self._worker = threading.Thread(target=self._run, daemon=True)
+        self._worker.start()
+
+    def push_pcm(self, pcm_int16: np.ndarray) -> None:
+        if self._cancel.is_set():
+            return
+        arr = np.asarray(pcm_int16, dtype=np.int16).reshape(-1)
+        if len(arr):
+            with self._lock:
+                self.samples_in += len(arr)
+            self._q.put(arr)
+
+    def _build_prompt(self) -> str | None:
+        parts = []
+        if self.nato:
+            parts.append(NATO_PROMPT)
+        if self.texts:
+            tail_words = " ".join(self.texts).split()[-18:]
+            if tail_words:
+                parts.append(" ".join(tail_words))
+        return " ".join(parts) if parts else None
+
+    def _process_phrase(self, pcm: np.ndarray) -> None:
+        if len(pcm) < 3200:  # < 200 ms
+            return
+        # Skip pure silence segments
+        rms = float(np.sqrt(np.mean((pcm.astype(np.float32) / 32768.0) ** 2)))
+        if rms < 0.004:
+            return
+        tx_r = self.pool.transcribe_pcm16(pcm, prompt=self._build_prompt(), beam_size=3)
+        text = str(tx_r.get("text", "")).strip()
+        if not text:
+            return
+        dur_s = max(float(tx_r.get("dur", len(pcm) / 16000.0)), 0.1)
+        ipa_ids = self.pool.phonemize(text)
+        if not ipa_ids:
+            return
+        tc = quantize_tempo(len(ipa_ids) / dur_s)
+        bid = self.next_burst_id()
+        pkts = pack_voice_actor_packets(ipa_ids, tempo_code=tc, mtu=self.mtu, burst_id=bid)
+        wb = sum(len(p) for p in pkts)
+
+        with self._lock:
+            self.phrases_encoded += 1
+            self.texts.append(text)
+            self.mean_probs.append(float(tx_r.get("mean_prob", 0.0)))
+            self.min_prob = min(self.min_prob, float(tx_r.get("min_prob", 1.0)))
+            self.low_conf += int(tx_r.get("low_conf", 0))
+            self.ipa_count += len(ipa_ids)
+            if self.live_tx:
+                self.pkts_sent += len(pkts)
+                self.wire_bytes += wb
+            else:
+                self._preview_pkts.extend(pkts)
+
+        if self.live_tx:
+            self.on_send_phrase(pkts, text, tx_r)
+
+    def _run(self) -> None:
+        seg_chunks: list[np.ndarray] = []
+        seg_len = 0
+        speech_samples = 0
+        silence_samples = 0
+        floor_rms = 0.008
+        try:
+            while not self._cancel.is_set():
+                item = self._q.get()
+                if item is None:
+                    break
+                f = item.astype(np.float32) / 32768.0
+                rms = float(np.sqrt(np.mean(f * f))) if len(f) else 0.0
+                thresh = max(0.012, floor_rms * 2.4)
+                if rms >= thresh:
+                    speech_samples += len(item)
+                    silence_samples = 0
+                else:
+                    floor_rms = 0.96 * floor_rms + 0.04 * rms
+                    if speech_samples > 0:
+                        silence_samples += len(item)
+
+                # Trim excessive leading silence before speech starts (keep <=320 ms lead-in)
+                seg_chunks.append(item)
+                seg_len += len(item)
+                if speech_samples == 0 and seg_len > 6400:
+                    merged = np.concatenate(seg_chunks)[-5120:]
+                    seg_chunks = [merged]
+                    seg_len = len(merged)
+
+                hit_pause = (
+                    speech_samples >= 4800
+                    and seg_len >= self.min_phrase_samples
+                    and silence_samples >= self.pause_samples
+                )
+                hit_max = speech_samples >= 4800 and seg_len >= self.max_phrase_samples
+                if hit_pause or hit_max:
+                    phrase_pcm = np.concatenate(seg_chunks)
+                    seg_chunks = []
+                    seg_len = 0
+                    speech_samples = 0
+                    silence_samples = 0
+                    self._process_phrase(phrase_pcm)
+
+            if not self._cancel.is_set() and seg_chunks:
+                self._process_phrase(np.concatenate(seg_chunks))
+        except Exception as e:
+            self._error = e
+
+    def stats(self) -> dict:
+        with self._lock:
+            return {
+                "kind": "voice_actor",
+                "dur_s": round(self.samples_in / 16000.0, 1),
+                "phrases": self.phrases_encoded,
+                "pkts_sent": self.pkts_sent,
+                "wire_bytes": self.wire_bytes,
+                "live_tx": self.live_tx,
+                "text": " ".join(self.texts),
+                "min_prob": round(self.min_prob, 3),
+            }
+
+    def finish(self) -> tuple[list[bytes], dict]:
+        t0 = time.perf_counter()
+        self._q.put(None)
+        self._worker.join(timeout=30.0)
+        flush_ms = round((time.perf_counter() - t0) * 1000, 1)
+        if self._error is not None:
+            raise self._error
+        dur_s = max(self.samples_in / 16000.0, 0.1)
+        full_text = " ".join(self.texts).strip()
+        if not full_text:
+            raise RuntimeError("No speech recognized on TX mic")
+        mean_p = round(float(np.mean(self.mean_probs)), 3) if self.mean_probs else 0.0
+
+        if self.live_tx:
+            return [], {
+                "codec": "voice_actor", "dur_s": round(dur_s, 2),
+                "n_pkts": self.pkts_sent, "blocks": self.phrases_encoded,
+                "wire_bytes": self.wire_bytes,
+                "wire_bps": round(self.wire_bytes * 8 / dur_s, 1),
+                "enc_ms": flush_ms, "text": full_text,
+                "mean_prob": mean_p, "min_prob": round(self.min_prob, 3),
+                "low_conf": self.low_conf, "ipa_count": self.ipa_count,
+                "streamed": True, "transmitted": True,
+            }
+
+        wb = sum(len(p) for p in self._preview_pkts)
+        return list(self._preview_pkts), {
+            "codec": "voice_actor", "dur_s": round(dur_s, 2),
+            "n_pkts": len(self._preview_pkts), "blocks": self.phrases_encoded,
+            "wire_bytes": wb, "wire_bps": round(wb * 8 / dur_s, 1),
+            "enc_ms": flush_ms, "text": full_text,
+            "mean_prob": mean_p, "min_prob": round(self.min_prob, 3),
+            "low_conf": self.low_conf, "ipa_count": self.ipa_count,
+            "streamed": True, "transmitted": False,
+        }
 
     def cancel(self) -> None:
         self._cancel.set()
@@ -451,12 +543,7 @@ class LiveStreamTxSession:
 
 
 class LiveStreamRxSession:
-    """Stateful streaming acoustic decoder + FARGAN synthesizer for one active over.
-
-    Stitches consecutive streamed `0xA3` blocks continuously through a single
-    `StreamingCCodecDecoder` + `StreamingFARGANSynthesizer` with zero inter-block
-    seams, emitting 16 kHz PCM chunks immediately via `on_pcm` (<60 ms latency!).
-    """
+    """Stateful streaming acoustic decoder + FARGAN synthesizer for one active over."""
 
     def __init__(
         self,
@@ -485,15 +572,13 @@ class LiveStreamRxSession:
         self._closed = False
 
     def push_burst(self, burst: AcousticBurst) -> None:
-        """Incrementally decode a received block in 4-latent (320 ms) chunks and stream PCM live."""
         with self._lock:
             if self._closed:
                 return
             t0 = time.perf_counter()
             L = len(burst.idx)
-            step = 4  # 320 ms chunks -> first audio starts playing in <50 ms!
-            for s in range(0, L, step):
-                feats = self.dec.push_indices(burst.idx[s:s + step], erased=burst.erased[s:s + step])
+            for s in range(0, L, 4):  # 320 ms chunks -> first audio <50 ms!
+                feats = self.dec.push_indices(burst.idx[s:s + 4], erased=burst.erased[s:s + 4])
                 if len(feats):
                     pcm = self.syn.push_features(feats)
                     if len(pcm):
@@ -511,7 +596,6 @@ class LiveStreamRxSession:
             self.last_ts = time.time()
 
     def flush(self) -> tuple[np.ndarray, dict]:
-        """Drain remaining 320 ms Conformer + 50 ms FARGAN tail and close vocoder pipe."""
         with self._lock:
             if self._closed:
                 return np.zeros(0, dtype=np.int16), {}
@@ -533,24 +617,79 @@ class LiveStreamRxSession:
             self.decode_ms += (time.perf_counter() - t0) * 1000.0
             full_pcm = np.concatenate(self.pcm_parts) if self.pcm_parts else np.zeros(0, dtype=np.int16)
             rec_frac = self.erased_frames / max(self.total_frames, 1)
-            meta = {
-                "from_call": self.from_call,
-                "bps": self.cfg.bps,
-                "blocks": self.blocks,
-                "rx_pkts": self.rx_pkts,
-                "n_pkts": self.n_pkts,
+            return full_pcm, {
+                "from_call": self.from_call, "bps": self.cfg.bps,
+                "blocks": self.blocks, "rx_pkts": self.rx_pkts, "n_pkts": self.n_pkts,
                 "reconstructed_frac": round(rec_frac, 3),
                 "decode_ms": round(self.decode_ms, 1),
-                "snr_db": self.snr_db,
-                "streamed_live": self.streamed_live,
+                "snr_db": self.snr_db, "streamed_live": self.streamed_live,
             }
-            return full_pcm, meta
 
     def close(self) -> None:
         with self._lock:
             if not self._closed:
                 self._closed = True
                 self.syn.close()
+
+
+class LiveVoiceActorRxSession:
+    """Stitches consecutive streamed Voice-Actor phrases from one sender into one archived over."""
+
+    def __init__(self, from_call: str, voice_name: str, *, on_pcm_16k: Callable[[np.ndarray], None] | None = None):
+        self.from_call = from_call
+        self.voice_name = voice_name
+        self.on_pcm_16k = on_pcm_16k
+        self.pcm24_parts: list[np.ndarray] = []
+        self.phrases = 0
+        self.ipa_syms = 0
+        self.rx_pkts = 0
+        self.decode_ms = 0.0
+        self.snr_db: float | None = None
+        self.last_ts = time.time()
+        self.streamed_live = on_pcm_16k is not None
+        self._lock = threading.Lock()
+        self._closed = False
+
+    def push_phrase(self, pcm24k: np.ndarray, *, ipa_count: int, n_segs: int, dt_ms: float, snr_db: float | None) -> None:
+        with self._lock:
+            if self._closed:
+                return
+            self.pcm24_parts.append(pcm24k)
+            self.phrases += 1
+            self.ipa_syms += ipa_count
+            self.rx_pkts += n_segs
+            self.decode_ms += dt_ms
+            if snr_db is not None:
+                self.snr_db = snr_db
+            self.last_ts = time.time()
+        if self.on_pcm_16k is not None and len(pcm24k):
+            # Stream smoothly into the shared 16 kHz NativeAudioPlayer queue + 80 ms inter-phrase breath
+            pcm16 = resample_pcm16(pcm24k, 24000, 16000)
+            pad = np.zeros(1280, dtype=np.int16)
+            self.on_pcm_16k(np.concatenate([pcm16, pad]))
+
+    def flush(self) -> tuple[np.ndarray, dict]:
+        with self._lock:
+            if self._closed:
+                return np.zeros(0, dtype=np.int16), {}
+            self._closed = True
+            gap24 = np.zeros(1920, dtype=np.int16)  # 80 ms breath between phrases
+            stitched = []
+            for i, p in enumerate(self.pcm24_parts):
+                if i > 0:
+                    stitched.append(gap24)
+                stitched.append(p)
+            full_24k = np.concatenate(stitched) if stitched else np.zeros(0, dtype=np.int16)
+            return full_24k, {
+                "from_call": self.from_call,
+                "voice_name": self.voice_name,
+                "phrases": self.phrases,
+                "ipa_syms": self.ipa_syms,
+                "rx_pkts": self.rx_pkts,
+                "decode_ms": round(self.decode_ms, 1),
+                "snr_db": self.snr_db,
+                "streamed_live": self.streamed_live,
+            }
 
 
 # ---------------------------------------------------------------------------
@@ -565,14 +704,21 @@ class PhonelinkAirState:
         *,
         on_rx_pcm: Callable[[np.ndarray], None] | None = None,
         on_rx_stream_end: Callable[[], None] | None = None,
+        warmup_voice_actor: bool = False,
+        enable_qso_log: bool = True,
     ):
         self.lock = threading.Lock()
-        self.models: dict[tuple[int, int], tuple[CCodec, Config]] = {}  # (dims, stride) -> (model, cfg)
+        self.models: dict[tuple[int, int], tuple[CCodec, Config]] = {}
         self.codec_by_key: dict[str, tuple[CCodec, Config]] = {}
         self.codec_paths: dict[str, Path] = {}
         self._load_available_codecs()
 
-        self.transport_kind = "loopback"  # "loopback" | "data2g"
+        self.va_pool = WarmVoiceActorPool()
+        if warmup_voice_actor and voice_actor_available():
+            self.va_pool.warmup_async()
+
+        self.enable_qso_log = bool(enable_qso_log)
+        self.transport_kind = "loopback"
         self.from_call = "N0CALL"
         self.d2g_host = "127.0.0.1"
         self.d2g_cmd_port = 8300
@@ -586,25 +732,28 @@ class PhonelinkAirState:
         # Live streaming hooks & active sessions
         self.on_rx_pcm = on_rx_pcm
         self.on_rx_stream_end = on_rx_stream_end
-        self.stream_block_cws = 2  # ~1.92 s blocks on n10-qpsk-r1/3 D=6
-        self._active_tx: LiveStreamTxSession | None = None
+        self.stream_block_cws = 2
+        self._active_tx: LiveStreamTxSession | LiveVoiceActorTxSession | None = None
         self._rx_sessions: dict[tuple[str, int, int], LiveStreamRxSession] = {}
+        self._va_rx_sessions: dict[str, LiveVoiceActorRxSession] = {}
 
         self.soft_rx_tap: SoftRxAudioTap | None = None
         self.soft_rx_enabled = False
         self.soft_rx_device: str | None = None
         self._best_burst_pkts: dict[int, tuple[float, int]] = {}
+        self.last_heard_call: str | None = None
+        self.last_heard_snr: float | None = None
 
         self.reassembler = BurstReassembler(flush_timeout_s=0.9)
         self.burst_seq = 0
-        self.events: deque[dict] = deque(maxlen=80)
-        self.rx_items: deque[dict] = deque(maxlen=40)
+        self.events: deque[dict] = deque(maxlen=100)
+        self.rx_items: deque[dict] = deque(maxlen=60)
         self.next_item_id = 1
         self.pending_preview: dict | None = None
 
         self.transport: Data2GKissClient | LoopbackKissTransport = self._make_loopback()
-        if not self.codec_by_key:
-            self._log("WARN", "No acoustic checkpoints found in ./models/ or $PHONELINK_MODELS_DIR")
+        if not self.codec_by_key and not voice_actor_available():
+            self._log("WARN", "No acoustic checkpoints in ./models/ and Voice-Actor not installed")
         threading.Thread(target=self._flush_loop, daemon=True).start()
 
     def _load_available_codecs(self) -> None:
@@ -635,8 +784,24 @@ class PhonelinkAirState:
     def _log(self, kind: str, msg: str) -> None:
         self.events.append({"ts": round(time.time(), 2), "kind": kind, "msg": msg})
 
+    def _qso_log(self, direction: str, callsign: str, codec: str, snr_db: float | None, packets: str, notes: str = "") -> None:
+        if not self.enable_qso_log or self.transport_kind != "data2g":
+            return
+        try:
+            append_qso_log({
+                "direction": direction, "callsign": callsign, "codec": codec,
+                "mode": self.d2g_mode, "snr_db": snr_db, "packets": packets, "notes": notes,
+            })
+        except Exception:
+            pass
+
     def _on_status(self, ev: StatusEvent) -> None:
         with self.lock:
+            if ev.kind == "HEARD":
+                if ev.from_call:
+                    self.last_heard_call = ev.from_call
+                if ev.snr_db is not None:
+                    self.last_heard_snr = ev.snr_db
             self._log(ev.kind, ev.detail)
 
     def _on_rx_frame(self, ev: RxFrameEvent) -> None:
@@ -646,7 +811,6 @@ class PhonelinkAirState:
             self._decode_rx_burst(burst)
 
     def _on_soft_rescue(self, res: SoftRescueResult) -> None:
-        """Called from SoftRxAudioTap when Turbo-JSCD recovers more CRC-verified CWs than stock LDPC."""
         self._decode_rx_burst(
             res.burst,
             rescue_tag=f"Turbo-RX {res.std_ok}->{res.rescued_ok}/{res.n_data_cw}",
@@ -659,17 +823,23 @@ class PhonelinkAirState:
                 expired = self.reassembler.flush_expired(force=False)
             for b in expired:
                 self._decode_rx_burst(b)
-            # Flush idle LiveStreamRxSessions so tail audio plays cleanly & over gets archived
-            idle_limit = 3.2 if self.transport_kind == "loopback" else 4.5
+            idle_limit = 3.2 if self.transport_kind == "loopback" else 5.5
             now = time.time()
             to_flush: list[LiveStreamRxSession] = []
+            va_to_flush: list[LiveVoiceActorRxSession] = []
             with self.lock:
                 for key in list(self._rx_sessions):
                     sess = self._rx_sessions[key]
                     if (now - sess.last_ts) >= idle_limit:
                         to_flush.append(self._rx_sessions.pop(key))
+                for key in list(self._va_rx_sessions):
+                    vsess = self._va_rx_sessions[key]
+                    if (now - vsess.last_ts) >= idle_limit:
+                        va_to_flush.append(self._va_rx_sessions.pop(key))
             for sess in to_flush:
                 self._finalize_rx_session(sess)
+            for vsess in va_to_flush:
+                self._finalize_va_rx_session(vsess)
 
     def flush_active_rx_streams(self) -> None:
         """Immediately flush any open streaming RX sessions (e.g. right after loopback PTT ends)."""
@@ -680,8 +850,12 @@ class PhonelinkAirState:
         with self.lock:
             sessions = list(self._rx_sessions.values())
             self._rx_sessions.clear()
+            va_sessions = list(self._va_rx_sessions.values())
+            self._va_rx_sessions.clear()
         for sess in sessions:
             self._finalize_rx_session(sess)
+        for vsess in va_sessions:
+            self._finalize_va_rx_session(vsess)
 
     def _finalize_rx_session(self, sess: LiveStreamRxSession) -> None:
         try:
@@ -695,12 +869,13 @@ class PhonelinkAirState:
                     pass
             wav_b64 = pcm16_to_wav_b64(full_pcm, 16000)
             blk_s = f" ({meta['blocks']} blks)" if meta["blocks"] > 1 else ""
+            kind_lbl = f"Acoustic {meta['bps']:g} bps Stream{blk_s}"
             with self.lock:
                 iid = self.next_item_id
                 self.next_item_id += 1
                 self.rx_items.append({
                     "id": iid, "ts": round(time.time(), 2),
-                    "kind": f"Acoustic {meta['bps']:g} bps Stream{blk_s}",
+                    "kind": kind_lbl,
                     "from_call": meta["from_call"],
                     "snr_db": meta["snr_db"],
                     "rx_pkts": meta["rx_pkts"], "n_pkts": meta["n_pkts"],
@@ -710,12 +885,45 @@ class PhonelinkAirState:
                     "streamed_live": meta["streamed_live"],
                     "wav_b64": wav_b64,
                 })
+            self._qso_log("RX", meta["from_call"], kind_lbl, meta["snr_db"], f"{meta['rx_pkts']}/{meta['n_pkts']}")
         except Exception as e:
             with self.lock:
                 self._log("ERROR", f"RX stream finalize error: {e}")
 
+    def _finalize_va_rx_session(self, vsess: LiveVoiceActorRxSession) -> None:
+        try:
+            full_24k, meta = vsess.flush()
+            if not meta or len(full_24k) == 0:
+                return
+            if self.on_rx_stream_end is not None:
+                try:
+                    self.on_rx_stream_end()
+                except Exception:
+                    pass
+            wav_b64 = pcm16_to_wav_b64(full_24k, 24000)
+            phr_s = f", {meta['phrases']} phr" if meta["phrases"] > 1 else ""
+            kind_lbl = f"Voice-Actor IPA ({meta['ipa_syms']} syms{phr_s})"
+            with self.lock:
+                iid = self.next_item_id
+                self.next_item_id += 1
+                self.rx_items.append({
+                    "id": iid, "ts": round(time.time(), 2),
+                    "kind": kind_lbl,
+                    "from_call": meta["from_call"],
+                    "snr_db": meta["snr_db"],
+                    "rx_pkts": meta["rx_pkts"], "n_pkts": meta["rx_pkts"],
+                    "reconstructed_frac": 0.0,
+                    "decode_ms": meta["decode_ms"],
+                    "voice_used": f"{meta['voice_name']} (1 KB OOB, Live)" if meta["streamed_live"] else f"{meta['voice_name']} (1 KB OOB)",
+                    "streamed_live": meta["streamed_live"],
+                    "wav_b64": wav_b64,
+                })
+            self._qso_log("RX", meta["from_call"], kind_lbl, meta["snr_db"], f"{meta['rx_pkts']}/{meta['rx_pkts']}", meta["voice_name"])
+        except Exception as e:
+            with self.lock:
+                self._log("ERROR", f"Voice-Actor RX finalize error: {e}")
+
     def _should_accept_burst(self, burst_id: int, rx_pkts: int) -> bool:
-        """Deduplicate KISS vs Soft-RX Turbo bursts: accept if unseen or strictly more packets recovered."""
         now = time.time()
         with self.lock:
             stale = [k for k, (ts, _) in self._best_burst_pkts.items() if (now - ts) > 15.0]
@@ -740,7 +948,6 @@ class PhonelinkAirState:
                     return
                 m, cfg = entry
 
-                # Soft-RX Turbo rescues decode standalone so they cleanly upgrade a partial over
                 if rescue_tag is not None:
                     t0 = time.perf_counter()
                     dec = StreamingCCodecDecoder(m, device="cpu")
@@ -753,12 +960,13 @@ class PhonelinkAirState:
                     pcm = np.concatenate([p1, p2]) if len(p1) else p2
                     wav_b64 = pcm16_to_wav_b64(pcm, 16000)
                     dt_ms = round((time.perf_counter() - t0) * 1000, 1)
+                    kind_lbl = f"Acoustic {cfg.bps:g} bps [{rescue_tag}]"
                     with self.lock:
                         iid = self.next_item_id
                         self.next_item_id += 1
                         self.rx_items.append({
                             "id": iid, "ts": round(time.time(), 2),
-                            "kind": f"Acoustic {cfg.bps:g} bps [{rescue_tag}]",
+                            "kind": kind_lbl,
                             "from_call": burst.from_call or "UNKNOWN",
                             "snr_db": burst.snr_db,
                             "rx_pkts": burst.rx_pkts, "n_pkts": burst.n_pkts,
@@ -768,9 +976,9 @@ class PhonelinkAirState:
                             "streamed_live": False,
                             "wav_b64": wav_b64,
                         })
+                    self._qso_log("RX", burst.from_call or "UNKNOWN", kind_lbl, burst.snr_db, f"{burst.rx_pkts}/{burst.n_pkts}")
                     return
 
-                # Normal acoustic RX: feed straight into persistent LiveStreamRxSession!
                 sender = (burst.from_call or "UNKNOWN").upper()
                 skey = (sender, burst.dims, burst.stride)
                 with self.lock:
@@ -779,36 +987,64 @@ class PhonelinkAirState:
                         sess = LiveStreamRxSession(sender, m, cfg, on_pcm=self.on_rx_pcm)
                         self._rx_sessions[skey] = sess
                 sess.push_burst(burst)
+
             elif isinstance(burst, VoiceActorBurst):
                 t0 = time.perf_counter()
-                call = (burst.from_call or "").upper()
+                call = (burst.from_call or "UNKNOWN").upper()
                 vname = self.call_voice_map.get(call, self.default_voice)
                 vkey = KITTEN_VOICES.get(vname, "expr-voice-2-m")
-                wav_b64 = _kitten_rx_synthesize(burst.ipa_ids, vkey, burst.tempo_code)
-                dt_ms = round((time.perf_counter() - t0) * 1000, 1)
+                pcm24k, _sr = self.va_pool.synthesize_pcm24k(burst.ipa_ids, vkey, burst.tempo_code)
+                dt_ms = (time.perf_counter() - t0) * 1000.0
                 with self.lock:
-                    iid = self.next_item_id
-                    self.next_item_id += 1
-                    self.rx_items.append({
-                        "id": iid, "ts": round(time.time(), 2),
-                        "kind": f"Voice-Actor IPA ({len(burst.ipa_ids)} syms)",
-                        "from_call": call or "UNKNOWN",
-                        "snr_db": burst.snr_db,
-                        "rx_pkts": burst.n_segs, "n_pkts": burst.n_segs,
-                        "reconstructed_frac": 0.0,
-                        "decode_ms": dt_ms,
-                        "voice_used": f"{vname} (1 KB OOB pack)",
-                        "streamed_live": False,
-                        "wav_b64": wav_b64,
-                    })
+                    vsess = self._va_rx_sessions.get(call)
+                    if vsess is None:
+                        vsess = LiveVoiceActorRxSession(call, vname, on_pcm_16k=self.on_rx_pcm)
+                        self._va_rx_sessions[call] = vsess
+                vsess.push_phrase(pcm24k, ipa_count=len(burst.ipa_ids), n_segs=burst.n_segs, dt_ms=dt_ms, snr_db=burst.snr_db)
         except Exception as e:
             with self.lock:
                 self._log("ERROR", f"RX decode error: {e}")
 
-    # --- Live Streaming TX API (used by Desktop PTT Client) ---
+    def audition_voice(self, voice_name: str, sample_text: str | None = None) -> bytes:
+        """Synthesize a quick local 24 kHz WAV sample of any built-in OOB voice pack."""
+        txt = sample_text or f"This is {self.from_call} testing Phonelink Voice Actor using the {voice_name} voice pack."
+        vkey = KITTEN_VOICES.get(voice_name, "expr-voice-2-m")
+        ids = self.va_pool.phonemize(txt)
+        pcm24k, sr = self.va_pool.synthesize_pcm24k(ids, vkey, 1)
+        return pcm16_to_wav_bytes(pcm24k, sr)
 
-    def start_stream_tx(self, codec: str, *, live_tx: bool = True, block_cws: int | None = None) -> LiveStreamTxSession:
-        """Start a real-time streaming acoustic encoder session while PTT is active."""
+    # --- Live Streaming TX API (Acoustic frame-stream + Voice-Actor phrase-stream) ---
+
+    def start_stream_tx(
+        self,
+        codec: str,
+        *,
+        live_tx: bool = True,
+        block_cws: int | None = None,
+        nato: bool = True,
+    ):
+        """Start a real-time streaming TX session (Acoustic OR Voice-Actor) while PTT is active."""
+        self.cancel_stream_tx()
+        if codec == "voice_actor":
+            def _send_phrase(pkts: list[bytes], text: str, tx_r: dict) -> None:
+                self.transport.send_frames(pkts)
+                wb = sum(len(p) for p in pkts)
+                warn = " [LOW CONF]" if tx_r.get("min_prob", 1.0) < 0.35 else ""
+                with self.lock:
+                    self._log("TX-VA", f"Sent phrase ({len(pkts)} pkts, {wb} B){warn}: {text!r}")
+                self._qso_log("TX", self.from_call, "voice_actor", None, f"{len(pkts)}/{len(pkts)}", text)
+
+            vsess = LiveVoiceActorTxSession(
+                self.va_pool,
+                mtu=self.transport.current_mtu(),
+                live_tx=live_tx,
+                nato=nato,
+                next_burst_id=self._next_burst_id,
+                on_send_phrase=_send_phrase,
+            )
+            self._active_tx = vsess
+            return vsess
+
         self.refresh_codecs()
         entry = self.codec_by_key.get(codec)
         if entry is None:
@@ -816,7 +1052,6 @@ class PhonelinkAirState:
         m, cfg = entry
         if block_cws is None:
             block_cws = self.stream_block_cws
-        self.cancel_stream_tx()
 
         def _send_block(pkts: list[bytes], n_lats: int) -> None:
             self.transport.send_frames(pkts)
@@ -859,11 +1094,14 @@ class PhonelinkAirState:
             self.pending_preview = {"frames": preview_pkts, "info": info}
         else:
             with self.lock:
+                extra = f" | {info['text']!r}" if info.get("text") else ""
                 self._log(
                     "TX",
                     f"Finished live {info['codec']} stream ({info['blocks']} blks, {info['n_pkts']} pkts, "
-                    f"{info['wire_bytes']} B, {info['wire_bps']} bps, {info['dur_s']:.1f}s)",
+                    f"{info['wire_bytes']} B, {info['wire_bps']} bps, {info['dur_s']:.1f}s){extra}",
                 )
+            if info["codec"] != "voice_actor":
+                self._qso_log("TX", self.from_call, info["codec"], None, f"{info['n_pkts']}/{info['n_pkts']}")
             if self.transport_kind == "loopback":
                 self.flush_active_rx_streams()
         return info
@@ -875,7 +1113,6 @@ class PhonelinkAirState:
             sess.cancel()
 
     def configure_soft_rx(self, enabled: bool, device_id: str | None = None) -> None:
-        """Start or stop the optional read-only Soft-RX Turbo audio tap."""
         with self.lock:
             if self.soft_rx_tap is not None:
                 self.soft_rx_tap.stop()
@@ -979,12 +1216,13 @@ class PhonelinkAirState:
 
         if codec == "voice_actor":
             t0 = time.perf_counter()
-            tx_r = _whisper_tx_transcribe(wav_bytes, nato=nato)
-            text = tx_r["text"]
-            dur_s = max(float(tx_r["dur"]), 0.1)
+            pcm = wav_bytes_to_16k_int16(wav_bytes)
+            tx_r = self.va_pool.transcribe_pcm16(pcm, prompt=NATO_PROMPT if nato else None, beam_size=3)
+            text = str(tx_r.get("text", "")).strip()
+            dur_s = max(float(tx_r.get("dur", len(pcm) / 16000.0)), 0.1)
             if not text:
                 raise RuntimeError("No speech recognized on TX mic")
-            ipa_ids = _kitten_phonemize(text)
+            ipa_ids = self.va_pool.phonemize(text)
             tc = quantize_tempo(len(ipa_ids) / dur_s)
             bid = self._next_burst_id()
             pkts = pack_voice_actor_packets(ipa_ids, tempo_code=tc, mtu=mtu, burst_id=bid)
@@ -1004,6 +1242,8 @@ class PhonelinkAirState:
             self.transport.send_frames(pkts)
             with self.lock:
                 self._log("TX", f"Sent Voice-Actor ({len(pkts)} pkts, {wire_bytes} B, {info['wire_bps']} bps): {text!r}")
+            if self.transport_kind == "loopback":
+                self.flush_active_rx_streams()
             return info
         raise ValueError(f"unknown codec: {codec!r}")
 
@@ -1016,6 +1256,7 @@ class PhonelinkAirState:
         info = dict(p["info"], transmitted=True)
         with self.lock:
             self._log("TX", f"Confirmed & sent {info['codec']} ({info['n_pkts']} pkts, {info['wire_bytes']} B)")
+        self._qso_log("TX", self.from_call, info["codec"], None, f"{info['n_pkts']}/{info['n_pkts']}", info.get("text", ""))
         if self.transport_kind == "loopback":
             self.flush_active_rx_streams()
         return info
@@ -1026,15 +1267,18 @@ class PhonelinkAirState:
             for sess in self._rx_sessions.values():
                 sess.close()
             self._rx_sessions.clear()
+            self._va_rx_sessions.clear()
         if self.soft_rx_tap is not None:
             self.soft_rx_tap.stop()
             self.soft_rx_tap = None
+        self.va_pool.close()
         self.transport.close()
 
     def status_dict(self) -> dict:
         self.refresh_codecs()
         va_ok = voice_actor_available()
-        codecs = list(self.codec_by_key.keys()) + (["voice_actor"] if va_ok else [])
+        # Put Voice-Actor first when available (best clean/moderate-mic performer @ ~88 bps)
+        codecs = (["voice_actor"] if va_ok else []) + list(self.codec_by_key.keys())
         return {
             "transport": self.transport_kind,
             "connected": self.transport.connected,
@@ -1055,9 +1299,11 @@ class PhonelinkAirState:
             "soft_rx_enabled": self.soft_rx_enabled,
             "soft_rx_device": self.soft_rx_device,
             "stream_block_cws": self.stream_block_cws,
+            "last_heard_call": self.last_heard_call,
+            "last_heard_snr": self.last_heard_snr,
             "modes": list(self.transport.modes.keys()),
             "voices": list(KITTEN_VOICES.keys()),
-            "events": list(self.events)[-25:],
+            "events": list(self.events)[-30:],
             "rx_items": list(self.rx_items),
         }
 
@@ -1157,7 +1403,7 @@ async function pollStatus(init=false) {
   if (init) {
     const ms = document.getElementById('mode'); ms.innerHTML = s.modes.map(m => `<option value="${m}">${m}</option>`).join(''); ms.value = s.mode;
     const cs = document.getElementById('codec');
-    const labels = {r8_225:'Acoustic r8-stream (225 bps, 320ms)', r9_150:'Acoustic r9-stream (150 bps, 320ms)', voice_actor:'Voice-Actor Huffman IPA (~88 bps, 24kHz)'};
+    const labels = {voice_actor:'Voice-Actor Huffman IPA (~88 bps, 24kHz)', r8_225:'Acoustic r8-stream (225 bps, 320ms)', r9_150:'Acoustic r9-stream (150 bps, 320ms)'};
     cs.innerHTML = s.codecs.map(c => `<option value="${c}">${labels[c]||c}</option>`).join('');
     const vs = document.getElementById('voice'); vs.innerHTML = s.voices.map(v => `<option value="${v}">${v}</option>`).join(''); vs.value = s.default_voice;
     document.getElementById('from_call').value = s.from_call;
@@ -1333,7 +1579,7 @@ def main(argv=None):
     ap.add_argument("--host", default="127.0.0.1", help="Bind host (keep 127.0.0.1 for local trust)")
     ap.add_argument("--port", type=int, default=8795)
     args = ap.parse_args(argv)
-    state = PhonelinkAirState()
+    state = PhonelinkAirState(warmup_voice_actor=True)
     srv = ThreadingHTTPServer((args.host, args.port), make_handler(state))
     print(f"Phonelink On-Air PTT Client listening on http://{args.host}:{args.port}/", flush=True)
     print(f"Loaded codecs: {state.status_dict()['codecs']}", flush=True)

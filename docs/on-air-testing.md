@@ -33,8 +33,13 @@ Example venv setup:
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate          # Windows: .venv\Scripts\activate
-pip install torch numpy scipy sounddevice
+pip install -r requirements-client.txt
 ```
+
+### Station Settings & QSO Log
+- Your callsign, audio devices, Data2G settings, codec preferences, and callsign→voice directory save automatically to `~/.config/phonelink/settings.json` (`%APPDATA%\Phonelink\settings.json` on Windows).
+- Every live Data2G TX/RX over is automatically appended with UTC timestamp, callsign, mode, and SNR to `~/.config/phonelink/qso_log.csv`.
+- Includes ham-radio operating controls: **UTC clock**, **TX/RX indicator lamps**, **TX Time-Out Timer (TOT)**, **Toggle or Hold-to-Talk PTT**, **RX Volume**, **Voice Pack Audition**, and **Save WAV** export.
 
 ### Model Checkpoints (Share out-of-band between stations)
 
@@ -68,8 +73,8 @@ Start the native desktop app:
 # Linux / macOS:
 bash scripts/phonelink_desktop.sh
 
-# Any platform (with your venv active):
-python -m phonelink.desktop_app
+# Any platform (Linux / macOS / Windows, with your venv active):
+python -m phonelink
 ```
 
 Before connecting to a radio:
@@ -115,6 +120,7 @@ Before connecting to a radio:
 | `PHONELINK_MODELS_DIR` | Directory containing `.pt` codec & prior checkpoints |
 | `DATA2G_ROOT` | Path to unmodified Data2G checkout (for optional Soft-RX Turbo Tap) |
 | `PHONELINK_VOICE_PYTHON` | Separate venv Python with `faster-whisper` (optional Voice-Actor TX) |
+| `PHONELINK_WHISPER_MODEL` | Override local Whisper TX model (`small.en` default; `base.en` for faster CPU laptops) |
 | `PHONELINK_KITTEN_PYTHON` | Separate venv Python with `onnxruntime` + `phonemizer` (optional Voice-Actor) |
 | `PHONELINK_KITTEN_MODEL_DIR` | Local KittenTTS ONNX snapshot directory |
 | `KITTENTTS_ROOT` | Path to KittenTTS Python source if not pip-installed |

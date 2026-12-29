@@ -131,3 +131,19 @@ def test_models_dir_env_discovery(tmp_path, monkeypatch):
     priors = find_prior_checkpoints()
     assert codecs["r8_225"] == tmp_path / "r8-stream-225.pt"
     assert priors[6] == tmp_path / "r8-stream-225-prior.pt"
+
+
+def test_persistent_settings_and_qso_log(tmp_path):
+    from phonelink.settings import append_qso_log, load_settings, save_settings
+
+    sp = tmp_path / "settings.json"
+    lp = tmp_path / "qso_log.csv"
+    save_settings({"from_call": "W1AW", "default_voice": "Bruno", "call_voice_map": {"K1ABC": "Luna"}}, sp)
+    loaded = load_settings(sp)
+    assert loaded["from_call"] == "W1AW"
+    assert loaded["default_voice"] == "Bruno"
+    assert loaded["call_voice_map"] == {"K1ABC": "Luna"}
+
+    append_qso_log({"direction": "RX", "callsign": "W1AW", "codec": "voice_actor", "mode": "n10-qpsk-r1/3", "snr_db": -6.2, "packets": "1/1", "notes": "Jasper"}, lp)
+    lines = lp.read_text(encoding="utf-8").strip().splitlines()
+    assert len(lines) == 2 and "W1AW" in lines[1] and "-6.2" in lines[1]
