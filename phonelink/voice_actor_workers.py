@@ -26,7 +26,7 @@ import base64, json, os, sys, numpy as np
 from faster_whisper import WhisperModel
 
 pref = os.environ.get("PHONELINK_WHISPER_MODEL", "").strip()
-cands = [pref] if pref else ["small.en", "base.en"]
+cands = [pref] if pref else ["base.en", "small.en"]
 model = None
 last_err = None
 for name in cands:

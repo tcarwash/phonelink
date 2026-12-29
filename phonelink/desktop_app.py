@@ -550,7 +550,8 @@ class PhonelinkDesktopApp:
                 play_wav_bytes(wav, self._selected_out_id())
                 self.root.after(0, lambda: self.tx_status.config(text=f"Playing voice pack '{vname}' (1 KB OOB)."))
             except Exception as e:
-                self.root.after(0, lambda: messagebox.showerror("Voice Pack Error", str(e)))
+                err_msg = str(e)
+                self.root.after(0, lambda m=err_msg: messagebox.showerror("Voice Pack Error", m))
             finally:
                 self.root.after(0, lambda: self.audition_btn.state(["!disabled"]))
 
@@ -710,7 +711,8 @@ class PhonelinkDesktopApp:
                 info = self.state.finish_stream_tx()
                 self.root.after(0, lambda: self._on_encode_done(info, None, tot_triggered=tot_triggered))
             except Exception as e:
-                self.root.after(0, lambda: self._on_encode_done(None, str(e), tot_triggered=tot_triggered))
+                err_msg = str(e)
+                self.root.after(0, lambda m=err_msg: self._on_encode_done(None, m, tot_triggered=tot_triggered))
 
         threading.Thread(target=_finish_worker, daemon=True).start()
 
