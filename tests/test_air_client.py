@@ -153,6 +153,27 @@ def test_soft_chase_accumulator_combines_and_expires():
     assert c3 == 1 and np.allclose(s3, b)
 
 
+def test_neural_ipa_0x65_roundtrip_and_savings():
+    ckpt = Path(__file__).resolve().parent.parent / "demo/ccodec/runs/ipa-lm-tiny/best.pt"
+    if not ckpt.is_file():
+        return
+    from phonelink.ipa_neural_coder import NeuralIPACoder
+
+    coder = NeuralIPACoder(ckpt)
+    dv_npz = Path(__file__).resolve().parent.parent / "demo/ccodec/dev-clean-ipa.npz"
+    if dv_npz.is_file():
+        dv = np.load(dv_npz)
+        ids = dv["ipa"][int(dv["offsets"][0]):int(dv["offsets"][1])].tolist()
+    else:
+        ids = [156, 53, 51, 54, 57, 16, 61, 102, 53, 61, 16, 62, 50, 86, 16, 56, 43, 62, 16] * 2
+    v2 = pack_ipa_inner_v2(ids, tempo_code=2)
+    v3 = coder.encode(ids, tempo_code=2)
+    got_ids, got_tc = coder.decode(v3)
+    assert got_ids == ids and got_tc == 2
+    if dv_npz.is_file():
+        assert len(v3) < len(v2)
+
+
 def test_models_dir_env_discovery(tmp_path, monkeypatch):
     (tmp_path / "r8-stream-225.pt").write_bytes(b"stub")
     (tmp_path / "r8-stream-225-prior.pt").write_bytes(b"stub")

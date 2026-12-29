@@ -184,6 +184,7 @@ class LiveLabService:
             "codecs": codecs,
             "voices": list(KITTEN_VOICES.keys()),
             "wire_formats": [
+                {"id": "v3_neural", "label": "0x65 TinyIPALM Neural (~2.48 b/sym, -58%)"},
                 {"id": "v2_bigram", "label": "0x64 Bigram Arithmetic (~3.65 b/sym, -37%)"},
                 {"id": "v1_huffman", "label": "0x62 Legacy Static Huffman (~5.84 b/sym)"},
             ],
@@ -246,9 +247,21 @@ class LiveLabService:
                     "dur_s": round(dur_s, 2),
                 }
 
-            v2 = (wire_fmt == "v2_bigram")
-            inner = pack_ipa_inner_v2(ipa_ids, tempo_code=tc) if v2 else pack_ipa_inner(ipa_ids, tempo_code=tc)
-            pkts = pack_voice_actor_packets(ipa_ids, tempo_code=tc, mtu=37, burst_id=7, v2_bigram=v2)
+            if wire_fmt == "v3_neural":
+                from pathlib import Path
+                from .ipa_neural_coder import NeuralIPACoder
+                from .air_proto import MAGIC_VOICE_ACTOR
+                import math
+                if not hasattr(self, "_neural_coder"):
+                    self._neural_coder = NeuralIPACoder(Path(__file__).resolve().parent.parent / "demo/ccodec/runs/ipa-lm-tiny/best.pt")
+                inner = self._neural_coder.encode(ipa_ids, tempo_code=tc)
+                chunk_cap = 33
+                n_segs = max(1, int(math.ceil(len(inner) / chunk_cap)))
+                pkts = [bytes([MAGIC_VOICE_ACTOR, 7, i, n_segs]) + inner[i * chunk_cap:(i + 1) * chunk_cap] for i in range(n_segs)]
+            else:
+                v2 = (wire_fmt == "v2_bigram")
+                inner = pack_ipa_inner_v2(ipa_ids, tempo_code=tc) if v2 else pack_ipa_inner(ipa_ids, tempo_code=tc)
+                pkts = pack_voice_actor_packets(ipa_ids, tempo_code=tc, mtu=37, burst_id=7, v2_bigram=v2)
             enc_ms = round((time.perf_counter() - t_enc) * 1000.0, 1)
 
             # Packet erasure simulation (real Data2G HF modem OR fast curve)
@@ -294,7 +307,10 @@ class LiveLabService:
                     "dur_s": round(dur_s, 2),
                 }
 
-            dec_ids, dec_tc = unpack_ipa_inner_v2(inner) if v2 else unpack_ipa_inner(inner)
+            if wire_fmt == "v3_neural":
+                dec_ids, dec_tc = self._neural_coder.decode(inner)
+            else:
+                dec_ids, dec_tc = unpack_ipa_inner_v2(inner) if wire_fmt == "v2_bigram" else unpack_ipa_inner(inner)
             rx_pcm24k, _ = st.va_pool.synthesize_pcm24k(dec_ids, vkey, dec_tc)
             dec_ms = round((time.perf_counter() - t_dec) * 1000.0, 1)
             return {
