@@ -269,9 +269,9 @@ class LiveLabService:
             if sim_mode in ("mfsk64", "mfsk16"):
                 from .mfsk_dv import tx_rx_mfsk
                 if sim_mode == "mfsk64":
-                    mr = tx_rx_mfsk(inner, M=64, sym_dur_s=0.150, snr_db_2500=snr_db, repeats=repeats, seed=seed)
+                    mr = tx_rx_mfsk(inner, M=64, sym_dur_s=0.150, snr_db_2500=snr_db, repeats=repeats, fec=True, seed=seed)
                 else:
-                    mr = tx_rx_mfsk(inner, M=16, sym_dur_s=0.100, snr_db_2500=snr_db, repeats=repeats, seed=seed)
+                    mr = tx_rx_mfsk(inner, M=16, sym_dur_s=0.100, snr_db_2500=snr_db, repeats=repeats, fec=True, seed=seed)
                 rf_info = {
                     "acquired": True,
                     "ok_mask": [mr["ok"]],
@@ -574,8 +574,8 @@ LIVE_LAB_HTML = """<!doctype html>
     <div class="row row-top">
       <div><label for="sim_mode">RF Simulation</label><select id="sim_mode">
         <option value="data2g">Real Data2G HF Modem (actual OFDM + LDPC)</option>
-        <option value="mfsk64">Deep-DV 64-FSK (150ms, 427 Hz — reaches -16 dB)</option>
-        <option value="mfsk16">Deep-DV 16-FSK (100ms, 160 Hz — reaches -18 dB)</option>
+        <option value="mfsk64">Deep-DV 64-FSK + Soft FEC (150ms — reaches -18 dB)</option>
+        <option value="mfsk16">Deep-DV 16-FSK + Soft FEC (100ms — reaches -16 dB)</option>
         <option value="fast">Fast Analytical Curve (instant)</option>
       </select></div>
       <div><label for="d2g_mode">Data2G Mode</label><select id="d2g_mode">
