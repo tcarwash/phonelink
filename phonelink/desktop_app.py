@@ -354,7 +354,9 @@ class PhonelinkDesktopApp:
         vrow = ttk.Frame(pf, style="Card.TFrame")
         vrow.grid(row=1, column=1, sticky="ew", padx=4)
         self.voice_var = tk.StringVar(value=str(self.cfg.get("default_voice", "Jasper")))
-        ttk.Combobox(vrow, textvariable=self.voice_var, state="readonly", values=list(KITTEN_VOICES.keys()), width=14).pack(side="left", fill="x", expand=True)
+        self.voice_cb = ttk.Combobox(vrow, textvariable=self.voice_var, state="readonly", values=list(KITTEN_VOICES.keys()), width=14)
+        self.voice_cb.pack(side="left", fill="x", expand=True)
+        self.voice_cb.bind("<<ComboboxSelected>>", self._on_voice_selected)
         self.audition_btn = ttk.Button(vrow, text="Audition", command=self._audition_voice)
         self.audition_btn.pack(side="left", padx=(6, 0))
         if not voice_actor_available():
@@ -527,6 +529,13 @@ class PhonelinkDesktopApp:
     def _on_live_tx_toggle(self):
         if self.live_tx_var.get():
             self.preview_var.set(False)
+
+    def _on_voice_selected(self, _event=None):
+        vname = self.voice_var.get()
+        if vname:
+            self.state.default_voice = vname
+            self._save_current_settings()
+            self.tx_status.config(text=f"RX voice pack set to '{vname}'.")
 
     def _on_preview_toggle(self):
         if self.preview_var.get():
@@ -858,7 +867,7 @@ class PhonelinkDesktopApp:
         if self.recording and self.streaming_tx_active:
             st_tx = self.state.stream_tx_stats()
             if st_tx is not None:
-                if st_tx.get("kind") == "voice_actor":
+                if st_tx.get("kind") in ("voice_actor", "voice_actor_ctc"):
                     warn = " [LOW CONF!]" if st_tx["phrases"] > 0 and st_tx["min_prob"] < 0.35 else ""
                     snippet = st_tx["text"][-70:] if st_tx["text"] else "(listening for phrase pause...)"
                     mode_s = "LIVE PHRASE TX" if st_tx["live_tx"] else "PRE-TRANSCRIBING"

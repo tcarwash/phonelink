@@ -14,3 +14,5 @@ datasets/
 models/
 *.wav
 *.pl
+
+phonelink-models-*.tar.gz

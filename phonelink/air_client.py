@@ -1089,6 +1089,8 @@ class PhonelinkAirState:
                     if vsess is None:
                         vsess = LiveVoiceActorRxSession(call, vname, on_pcm_16k=self.on_rx_pcm)
                         self._va_rx_sessions[call] = vsess
+                    else:
+                        vsess.voice_name = vname
                 vsess.push_phrase(pcm24k, ipa_count=len(burst.ipa_ids), n_segs=burst.n_segs, dt_ms=dt_ms, snr_db=burst.snr_db)
         except Exception as e:
             with self.lock:
