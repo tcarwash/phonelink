@@ -1,32 +1,42 @@
-"""Phonelink Radio — Native Cross-Platform Amateur Radio PTT Client (Tkinter).
+"""Phonelink Radio — Native Cross-Platform Amateur Radio PTT Client (PySide6).
 
 Launch:
   bash scripts/phonelink_desktop.sh
   # or on Linux / macOS / Windows:
   python -m phonelink.desktop_app
-
-Features:
-- Persistent station settings & callsign voice directory (~/.config/phonelink/settings.json)
-- Automatic UTC QSO logging (~/.config/phonelink/qso_log.csv) on live Data2G overs
-- Native Linux (PipeWire/PulseAudio) & Windows/macOS (sounddevice) audio I/O + RX volume + live VU
-- Real-time Streaming TX & RX for BOTH codec families:
-  * Voice-Actor IPA (~88 bps, 24 kHz): warm Whisper TX + pause-triggered phrase streaming
-    + 1 KB out-of-band voice packs (auditionable locally!) mapped by Data2G FROM callsign.
-  * Acoustic Streaming (r8_225 @ 225 bps / r9_150 @ 150 bps): continuous 320 ms frame-level
-    Conformer + FARGAN streaming with graceful packet-loss infilling.
-- Optional Read-Only Soft-RX Turbo Audio Tap: rescues failed 0xA3 codewords on unmodified Data2G v1.0.
-- Ham radio ergonomics: UTC clock, TX Time-Out Timer (TOT), Toggle or Hold-to-Talk PTT,
-  Save WAV export, and safe Loopback Dry-Run with adjustable packet loss.
 """
 from __future__ import annotations
 
 import base64
 import datetime as dt
 import math
+import sys
 import threading
 import time
-import tkinter as tk
-from tkinter import filedialog, messagebox, ttk
+
+from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QKeySequence, QPainter, QPen, QShortcut
+from PySide6.QtWidgets import (
+    QApplication,
+    QCheckBox,
+    QComboBox,
+    QFileDialog,
+    QGridLayout,
+    QGroupBox,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QLineEdit,
+    QMainWindow,
+    QMessageBox,
+    QPlainTextEdit,
+    QPushButton,
+    QSlider,
+    QTableWidget,
+    QTableWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
 
 from .air_client import KITTEN_VOICES, PhonelinkAirState, voice_actor_available, voice_actor_ctc_available
 from .audio_io import (
@@ -54,15 +64,198 @@ BLOCK_CW_CHOICES = {
     "4 CWs (~3.8s)": 4,
 }
 
+DARK_QSS = """
+QMainWindow, QWidget {
+    background-color: #11161d;
+    color: #f0f6fc;
+    font-family: "Sans", "Inter", "Segoe UI", sans-serif;
+    font-size: 10pt;
+}
+QGroupBox {
+    background-color: #18202a;
+    border: 1px solid #30363d;
+    border-radius: 6px;
+    margin-top: 10px;
+    padding: 10px 10px 8px 10px;
+    font-weight: bold;
+    color: #79c0ff;
+}
+QGroupBox::title {
+    subcontrol-origin: margin;
+    subcontrol-position: top left;
+    left: 10px;
+    padding: 0 4px;
+    background-color: #18202a;
+}
+QLabel {
+    background-color: transparent;
+    color: #f0f6fc;
+}
+QLabel#MutedLabel {
+    color: #9da7b3;
+    font-size: 9pt;
+}
+QLineEdit, QComboBox, QPlainTextEdit, QTableWidget {
+    background-color: #0d1117;
+    color: #f0f6fc;
+    border: 1px solid #30363d;
+    border-radius: 4px;
+    padding: 4px 6px;
+    selection-background-color: #1f6feb;
+    selection-color: #ffffff;
+}
+QComboBox::drop-down {
+    border: none;
+    width: 20px;
+}
+QComboBox QAbstractItemView {
+    background-color: #0d1117;
+    color: #f0f6fc;
+    border: 1px solid #30363d;
+    selection-background-color: #1f6feb;
+    selection-color: #ffffff;
+}
+QPushButton {
+    background-color: #21262d;
+    color: #f0f6fc;
+    border: 1px solid #30363d;
+    border-radius: 4px;
+    padding: 5px 10px;
+}
+QPushButton:hover {
+    background-color: #30363d;
+    color: #ffffff;
+}
+QPushButton:pressed {
+    background-color: #1f6feb;
+    color: #ffffff;
+}
+QPushButton:disabled {
+    background-color: #161b22;
+    color: #6e7681;
+}
+QPushButton#PttButton {
+    background-color: #1f6feb;
+    color: #ffffff;
+    border: none;
+    border-radius: 6px;
+    padding: 12px;
+    font-size: 11pt;
+    font-weight: bold;
+}
+QPushButton#PttButton:hover {
+    background-color: #388bfd;
+}
+QPushButton#PttButton[state="tx"] {
+    background-color: #da3633;
+}
+QPushButton#PttButton[state="tx"]:hover {
+    background-color: #f85149;
+}
+QPushButton#PttButton[state="busy"] {
+    background-color: #6e7681;
+}
+QPushButton#ConfirmBtn {
+    background-color: #238636;
+    color: #ffffff;
+    border: none;
+    font-weight: bold;
+    padding: 5px 12px;
+}
+QPushButton#ConfirmBtn:hover {
+    background-color: #2ea043;
+}
+QCheckBox {
+    background-color: transparent;
+    color: #f0f6fc;
+    spacing: 6px;
+}
+QCheckBox:disabled {
+    color: #6e7681;
+}
+QSlider::groove:horizontal {
+    height: 6px;
+    background: #0d1117;
+    border: 1px solid #30363d;
+    border-radius: 3px;
+}
+QSlider::handle:horizontal {
+    width: 14px;
+    margin: -5px 0;
+    border-radius: 7px;
+    background: #58a6ff;
+}
+QHeaderView::section {
+    background-color: #21262d;
+    color: #f0f6fc;
+    border: 1px solid #30363d;
+    padding: 4px;
+    font-weight: bold;
+    font-size: 9pt;
+}
+QTableWidget {
+    gridline-color: #21262d;
+}
+QPlainTextEdit#LogBox {
+    font-family: "Monospace", "DejaVu Sans Mono", monospace;
+    font-size: 9pt;
+    color: #8b949e;
+}
+"""
 
-class PhonelinkDesktopApp:
-    def __init__(self, root: tk.Tk):
-        self.root = root
-        self.root.title("Phonelink Radio — Ultra-Low-Bitrate Amateur Voice Client")
-        self.root.geometry("1080x870")
-        self.root.configure(bg="#11161d")
+
+class VUMeterWidget(QWidget):
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.rms = 0.0
+        self.peak = 0.0
+        self.setMinimumHeight(20)
+        self.setMaximumHeight(20)
+
+    def set_levels(self, rms: float, peak: float) -> None:
+        self.rms = rms
+        self.peak = peak
+        self.update()
+
+    def paintEvent(self, _event) -> None:
+        p = QPainter(self)
+        w = self.width()
+        h = self.height()
+        p.fillRect(0, 0, w, h, QColor("#0d1117"))
+        p.setPen(QPen(QColor("#30363d")))
+        p.drawRect(0, 0, w - 1, h - 1)
+
+        db = 20.0 * math.log10(max(self.rms, 1e-5))
+        frac = max(0.0, min(1.0, (db + 55.0) / 55.0))
+        pfrac = max(0.0, min(1.0, (20.0 * math.log10(max(self.peak, 1e-5)) + 55.0) / 55.0))
+        color = "#2ea043" if pfrac < 0.8 else ("#d29922" if pfrac < 0.95 else "#f85149")
+        bw = int((w - 2) * frac)
+        if bw > 0:
+            p.fillRect(1, 1, bw, h - 2, QColor(color))
+        if pfrac > 0.02:
+            px = int(1 + (w - 3) * pfrac)
+            p.setPen(QPen(QColor("#ffffff"), 2))
+            p.drawLine(px, 1, px, h - 2)
+        p.end()
+
+
+class _Bridge(QObject):
+    encode_done = Signal(object, object, bool)
+    audition_done = Signal(str, str)
+
+
+class PhonelinkDesktopApp(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle("Phonelink Radio — Ultra-Low-Bitrate Amateur Voice Client")
+        self.resize(1100, 880)
+        self.setStyleSheet(DARK_QSS)
 
         self.cfg = load_settings()
+        self.bridge = _Bridge()
+        self.bridge.encode_done.connect(self._on_encode_done)
+        self.bridge.audition_done.connect(self._on_audition_done)
+
         self.player = NativeAudioPlayer(sample_rate=16000, gain=float(self.cfg.get("rx_gain", 1.0)))
         self.state = PhonelinkAirState(
             on_rx_pcm=self._on_live_rx_pcm,
@@ -73,6 +266,7 @@ class PhonelinkDesktopApp:
         self.in_devs: list[AudioDevice] = []
         self.tap_devs: list[AudioDevice] = []
         self.out_devs: list[AudioDevice] = []
+        self._label_to_codec: dict[str, str] = {}
         self.recorder: NativeMicRecorder | None = None
         self.recording = False
         self.streaming_tx_active = False
@@ -85,489 +279,480 @@ class PhonelinkDesktopApp:
         self.rx_wavs: dict[int, bytes] = {}
         self._busy = False
 
-        self._setup_style()
         self._build_ui()
         self._refresh_audio_devices(apply_saved=True)
         self._apply_saved_state()
-        self._refresh_status_loop()
-        self.root.protocol("WM_DELETE_WINDOW", self._on_close)
 
-    def _setup_style(self):
-        st = ttk.Style()
-        try:
-            st.theme_use("clam")
-        except Exception:
-            pass
-        bg = "#11161d"
-        card = "#18202a"
-        inp_bg = "#0d1117"
-        btn_bg = "#21262d"
-        btn_active = "#30363d"
-        fg = "#f0f6fc"
-        muted = "#9da7b3"
-        disabled_fg = "#6e7681"
-        accent = "#1f6feb"
-        border = "#30363d"
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self._refresh_status_loop)
+        self.timer.start(120)
 
-        # Fix opened TCombobox popup listbox colors (Tk option database)
-        self.root.option_add("*TCombobox*Listbox.background", inp_bg)
-        self.root.option_add("*TCombobox*Listbox.foreground", fg)
-        self.root.option_add("*TCombobox*Listbox.selectBackground", accent)
-        self.root.option_add("*TCombobox*Listbox.selectForeground", "#ffffff")
-        self.root.option_add("*TCombobox*Listbox.font", ("Sans", 10))
+    def _build_ui(self) -> None:
+        central = QWidget()
+        self.setCentralWidget(central)
+        root_lay = QVBoxLayout(central)
+        root_lay.setContentsMargins(12, 10, 12, 10)
+        root_lay.setSpacing(8)
 
-        st.configure(".", background=bg, foreground=fg, font=("Sans", 10))
-        st.configure("Card.TLabelframe", background=card, foreground="#79c0ff", borderwidth=1, bordercolor=border)
-        st.configure("Card.TLabelframe.Label", background=card, foreground="#79c0ff", font=("Sans", 10, "bold"))
-        st.configure("Card.TFrame", background=card)
-        st.configure("Card.TLabel", background=card, foreground=fg)
-        st.configure("Muted.TLabel", background=card, foreground=muted, font=("Sans", 9))
+        # --- Header Status Bar ---
+        hdr = QHBoxLayout()
+        title = QLabel("Phonelink Radio")
+        title.setStyleSheet("font-size: 15pt; font-weight: bold; color: #e6edf3;")
+        hdr.addWidget(title)
 
-        st.configure("TCheckbutton", background=card, foreground=fg, indicatorbackground=inp_bg, indicatorforeground=fg)
-        st.map(
-            "TCheckbutton",
-            background=[("active", card), ("disabled", card)],
-            foreground=[("active", "#ffffff"), ("disabled", disabled_fg)],
-            indicatorbackground=[("selected", accent), ("active", btn_active), ("!selected", inp_bg)],
-            indicatorforeground=[("selected", "#ffffff")],
+        self.utc_lbl = QLabel("UTC 00:00:00")
+        self.utc_lbl.setStyleSheet(
+            "background-color: #161b22; color: #8b949e; padding: 3px 8px; "
+            "border-radius: 4px; font-family: Monospace; font-weight: bold;"
         )
+        hdr.addSpacing(8)
+        hdr.addWidget(self.utc_lbl)
 
-        st.configure(
-            "TCombobox",
-            fieldbackground=inp_bg,
-            background=btn_bg,
-            foreground=fg,
-            arrowcolor=fg,
-            bordercolor=border,
-            lightcolor=border,
-            darkcolor=border,
-            insertcolor=fg,
-            selectbackground=accent,
-            selectforeground="#ffffff",
+        self.tx_lamp = QLabel("TX")
+        self.tx_lamp.setStyleSheet(
+            "background-color: #21262d; color: #6e7681; padding: 3px 8px; "
+            "border-radius: 4px; font-weight: bold; font-size: 9pt;"
         )
-        st.map(
-            "TCombobox",
-            fieldbackground=[("readonly", inp_bg), ("disabled", "#161b22"), ("focus", inp_bg)],
-            foreground=[("readonly", fg), ("disabled", disabled_fg), ("active", "#ffffff")],
-            background=[("readonly", btn_bg), ("active", btn_active)],
-            selectbackground=[("readonly", inp_bg), ("focus", accent)],
-            selectforeground=[("readonly", fg), ("focus", "#ffffff")],
-            arrowcolor=[("disabled", disabled_fg), ("active", "#ffffff")],
+        hdr.addWidget(self.tx_lamp)
+
+        self.rx_lamp = QLabel("RX")
+        self.rx_lamp.setStyleSheet(
+            "background-color: #21262d; color: #6e7681; padding: 3px 8px; "
+            "border-radius: 4px; font-weight: bold; font-size: 9pt;"
         )
+        hdr.addWidget(self.rx_lamp)
 
-        st.configure(
-            "TEntry",
-            fieldbackground=inp_bg,
-            foreground=fg,
-            insertcolor=fg,
-            bordercolor=border,
-            lightcolor=border,
-            darkcolor=border,
-            selectbackground=accent,
-            selectforeground="#ffffff",
+        self.heard_lbl = QLabel("")
+        self.heard_lbl.setObjectName("MutedLabel")
+        hdr.addWidget(self.heard_lbl)
+        hdr.addStretch()
+
+        self.badge_lbl = QLabel("LOOPBACK DRY-RUN")
+        self.badge_lbl.setStyleSheet(
+            "background-color: #1f3a5f; color: #79c0ff; padding: 3px 10px; "
+            "border-radius: 4px; font-weight: bold; font-size: 9pt;"
         )
-        st.map(
-            "TEntry",
-            fieldbackground=[("disabled", "#161b22"), ("readonly", inp_bg)],
-            foreground=[("disabled", disabled_fg), ("readonly", fg)],
-        )
+        hdr.addWidget(self.badge_lbl)
+        root_lay.addLayout(hdr)
 
-        st.configure("TButton", background=btn_bg, foreground=fg, bordercolor=border, padding=5)
-        st.map(
-            "TButton",
-            background=[("active", btn_active), ("pressed", accent), ("disabled", "#161b22")],
-            foreground=[("active", "#ffffff"), ("pressed", "#ffffff"), ("disabled", disabled_fg)],
-        )
+        # --- Row 1: Audio Hardware & Soft-RX Tap ---
+        af = QGroupBox(f"1. Audio Hardware && Soft-RX Tap ({backend_name()})")
+        af_lay = QVBoxLayout(af)
 
-        st.configure(
-            "Treeview",
-            background=inp_bg,
-            fieldbackground=inp_bg,
-            foreground=fg,
-            bordercolor=border,
-            rowheight=24,
-        )
-        st.map(
-            "Treeview",
-            background=[("selected", accent)],
-            foreground=[("selected", "#ffffff")],
-        )
-        st.configure(
-            "Treeview.Heading",
-            background=btn_bg,
-            foreground=fg,
-            bordercolor=border,
-            font=("Sans", 9, "bold"),
-        )
-        st.map(
-            "Treeview.Heading",
-            background=[("active", btn_active)],
-            foreground=[("active", "#ffffff")],
-        )
+        row_a = QHBoxLayout()
+        row_a.addWidget(QLabel("Operator Mic:"))
+        self.in_cb = QComboBox()
+        self.in_cb.setMinimumWidth(240)
+        row_a.addWidget(self.in_cb, 1)
 
-    def _build_ui(self):
-        # --- Header Status Bar (Station, UTC Clock, TX/RX Lamps, Transport Badge) ---
-        top = ttk.Frame(self.root, padding=(12, 10, 12, 4))
-        top.pack(fill="x")
-        tk.Label(top, text="Phonelink Radio", bg="#11161d", fg="#e6edf3",
-                 font=("Sans", 15, "bold")).pack(side="left")
+        row_a.addSpacing(8)
+        row_a.addWidget(QLabel("Speaker Out:"))
+        self.out_cb = QComboBox()
+        self.out_cb.setMinimumWidth(220)
+        self.out_cb.currentTextChanged.connect(lambda _t: self.player.set_device(self._selected_out_id()))
+        row_a.addWidget(self.out_cb, 1)
 
-        self.utc_lbl = tk.Label(top, text="UTC 00:00:00", bg="#161b22", fg="#8b949e",
-                                padx=8, pady=3, font=("Monospace", 10, "bold"))
-        self.utc_lbl.pack(side="left", padx=(14, 6))
+        row_a.addSpacing(8)
+        lbl_vol = QLabel("RX Vol:")
+        lbl_vol.setObjectName("MutedLabel")
+        row_a.addWidget(lbl_vol)
+        self.vol_slider = QSlider(Qt.Orientation.Horizontal)
+        self.vol_slider.setRange(0, 150)
+        self.vol_slider.setValue(int(round(float(self.cfg.get("rx_gain", 1.0)) * 100)))
+        self.vol_slider.setFixedWidth(90)
+        self.vol_slider.valueChanged.connect(lambda v: self.player.set_gain(float(v) / 100.0))
+        row_a.addWidget(self.vol_slider)
 
-        self.tx_lamp = tk.Label(top, text="TX", bg="#21262d", fg="#6e7681",
-                                padx=8, pady=3, font=("Sans", 9, "bold"))
-        self.tx_lamp.pack(side="left", padx=3)
+        ref_btn = QPushButton("Refresh")
+        ref_btn.clicked.connect(lambda: self._refresh_audio_devices(apply_saved=False))
+        row_a.addWidget(ref_btn)
+        af_lay.addLayout(row_a)
 
-        self.rx_lamp = tk.Label(top, text="RX", bg="#21262d", fg="#6e7681",
-                                padx=8, pady=3, font=("Sans", 9, "bold"))
-        self.rx_lamp.pack(side="left", padx=3)
+        row_vu = QHBoxLayout()
+        self.mic_test_btn = QPushButton("Test Mic Level")
+        self.mic_test_btn.clicked.connect(self._toggle_mic_test)
+        row_vu.addWidget(self.mic_test_btn)
+        row_vu.addWidget(QLabel("Mic VU:"))
+        self.vu_widget = VUMeterWidget()
+        row_vu.addWidget(self.vu_widget, 1)
+        self.vu_txt = QLabel("— dBFS")
+        self.vu_txt.setObjectName("MutedLabel")
+        self.vu_txt.setMinimumWidth(110)
+        row_vu.addWidget(self.vu_txt)
+        af_lay.addLayout(row_vu)
 
-        self.heard_lbl = tk.Label(top, text="", bg="#11161d", fg="#8b949e",
-                                  padx=8, pady=3, font=("Sans", 9))
-        self.heard_lbl.pack(side="left", padx=6)
-
-        self.badge_lbl = tk.Label(top, text="LOOPBACK DRY-RUN", bg="#1f3a5f", fg="#79c0ff",
-                                  padx=10, pady=3, font=("Sans", 9, "bold"))
-        self.badge_lbl.pack(side="right")
-
-        # --- Row 1: Audio Hardware + RX Volume + VU + Optional Soft-RX Tap ---
-        af = ttk.LabelFrame(self.root, text=f"1. Audio Hardware & Soft-RX Tap ({backend_name()})", style="Card.TLabelframe", padding=10)
-        af.pack(fill="x", padx=12, pady=6)
-
-        row_a = ttk.Frame(af, style="Card.TFrame")
-        row_a.pack(fill="x")
-        ttk.Label(row_a, text="Operator Mic:", style="Card.TLabel").pack(side="left")
-        self.in_var = tk.StringVar()
-        self.in_cb = ttk.Combobox(row_a, textvariable=self.in_var, state="readonly", width=33)
-        self.in_cb.pack(side="left", padx=(6, 12))
-
-        ttk.Label(row_a, text="Speaker Out:", style="Card.TLabel").pack(side="left")
-        self.out_var = tk.StringVar()
-        self.out_cb = ttk.Combobox(row_a, textvariable=self.out_var, state="readonly", width=31)
-        self.out_cb.pack(side="left", padx=(6, 10))
-        self.out_cb.bind("<<ComboboxSelected>>", lambda _e: self.player.set_device(self._selected_out_id()))
-
-        ttk.Label(row_a, text="RX Vol:", style="Muted.TLabel").pack(side="left")
-        self.vol_var = tk.IntVar(value=int(round(float(self.cfg.get("rx_gain", 1.0)) * 100)))
-        tk.Scale(row_a, from_=0, to=150, orient="horizontal", variable=self.vol_var, showvalue=False, length=85,
-                 bg="#18202a", fg="#e6edf3", troughcolor="#0d1117", highlightthickness=0,
-                 command=lambda v: self.player.set_gain(float(v) / 100.0)).pack(side="left", padx=(4, 8))
-
-        ttk.Button(row_a, text="Refresh", command=lambda: self._refresh_audio_devices(apply_saved=False)).pack(side="left")
-
-        row_vu = ttk.Frame(af, style="Card.TFrame")
-        row_vu.pack(fill="x", pady=(8, 0))
-        self.mic_test_btn = ttk.Button(row_vu, text="Test Mic Level", command=self._toggle_mic_test)
-        self.mic_test_btn.pack(side="left", padx=(0, 10))
-        ttk.Label(row_vu, text="Mic VU:", style="Card.TLabel").pack(side="left")
-        self.vu_canvas = tk.Canvas(row_vu, height=18, bg="#0d1117", highlightthickness=1, highlightbackground="#30363d")
-        self.vu_canvas.pack(side="left", fill="x", expand=True, padx=8)
-        self.vu_txt = ttk.Label(row_vu, text="— dBFS", style="Muted.TLabel", width=13)
-        self.vu_txt.pack(side="left")
-
-        row_tap = ttk.Frame(af, style="Card.TFrame")
-        row_tap.pack(fill="x", pady=(8, 0))
+        row_tap = QHBoxLayout()
         st0 = self.state.status_dict()
-        self.soft_rx_var = tk.BooleanVar(value=False)
-        self.soft_rx_chk = ttk.Checkbutton(
-            row_tap, text="Soft-RX Turbo Tap (read-only 12 kHz radio RX rescue)",
-            variable=self.soft_rx_var, command=self._toggle_soft_rx,
-        )
-        self.soft_rx_chk.pack(side="left")
-        ttk.Label(row_tap, text="RX Radio Source:", style="Muted.TLabel").pack(side="left", padx=(12, 4))
-        self.tap_var = tk.StringVar()
-        self.tap_cb = ttk.Combobox(row_tap, textvariable=self.tap_var, state="readonly", width=34)
-        self.tap_cb.pack(side="left", padx=(0, 8))
+        self.soft_rx_chk = QCheckBox("Soft-RX Turbo Tap (read-only 12 kHz radio RX rescue)")
+        self.soft_rx_chk.toggled.connect(self._toggle_soft_rx)
+        row_tap.addWidget(self.soft_rx_chk)
+        lbl_tap = QLabel("RX Radio Source:")
+        lbl_tap.setObjectName("MutedLabel")
+        row_tap.addSpacing(8)
+        row_tap.addWidget(lbl_tap)
+        self.tap_cb = QComboBox()
+        self.tap_cb.setMinimumWidth(220)
+        row_tap.addWidget(self.tap_cb, 1)
         tap_note = (
             f"Ready (priors D={st0['soft_rx_priors']})" if st0["soft_rx_available"]
             else "Optional: set DATA2G_ROOT"
         )
-        self.tap_status_lbl = ttk.Label(row_tap, text=tap_note, style="Muted.TLabel")
-        self.tap_status_lbl.pack(side="left")
+        self.tap_status_lbl = QLabel(tap_note)
+        self.tap_status_lbl.setObjectName("MutedLabel")
+        row_tap.addWidget(self.tap_status_lbl)
         if not st0["soft_rx_available"]:
-            self.soft_rx_chk.state(["disabled"])
+            self.soft_rx_chk.setEnabled(False)
+        af_lay.addLayout(row_tap)
+        root_lay.addWidget(af)
 
-        # --- Row 2: Two Columns (Radio / Data2G & Codec / Streaming PTT) ---
-        mid = ttk.Frame(self.root)
-        mid.pack(fill="x", padx=12, pady=4)
-        mid.columnconfigure(0, weight=1)
-        mid.columnconfigure(1, weight=1)
+        # --- Row 2: Two Columns ---
+        mid = QHBoxLayout()
 
-        # Left: Station & Data2G v1.0 KISS Transport
-        tf = ttk.LabelFrame(mid, text="2. Station & Data2G v1.0 KISS (`PHONELINK`)", style="Card.TLabelframe", padding=10)
-        tf.grid(row=0, column=0, sticky="nsew", padx=(0, 6))
+        # Left: Station & Data2G
+        tf = QGroupBox("2. Station && Data2G v1.0 KISS (PHONELINK)")
+        tg = QGridLayout(tf)
 
-        self.tr_var = tk.StringVar(value=str(self.cfg.get("transport", "loopback")))
-        ttk.Label(tf, text="Transport Mode:", style="Muted.TLabel").grid(row=0, column=0, sticky="w")
-        ttk.Combobox(tf, textvariable=self.tr_var, state="readonly", values=["loopback", "data2g"], width=18).grid(row=0, column=1, sticky="ew", padx=4)
+        def _mlbl(text: str) -> QLabel:
+            l = QLabel(text)
+            l.setObjectName("MutedLabel")
+            return l
 
-        ttk.Label(tf, text="My Callsign (FROM):", style="Muted.TLabel").grid(row=1, column=0, sticky="w", pady=4)
-        self.call_var = tk.StringVar(value=str(self.cfg.get("from_call", "N0CALL")))
-        ttk.Entry(tf, textvariable=self.call_var, width=18).grid(row=1, column=1, sticky="ew", padx=4)
+        tg.addWidget(_mlbl("Transport Mode:"), 0, 0)
+        self.tr_cb = QComboBox()
+        self.tr_cb.addItems(["loopback", "data2g"])
+        self.tr_cb.setCurrentText(str(self.cfg.get("transport", "loopback")))
+        tg.addWidget(self.tr_cb, 0, 1)
 
-        ttk.Label(tf, text="Data2G Submode:", style="Muted.TLabel").grid(row=2, column=0, sticky="w", pady=4)
-        self.mode_var = tk.StringVar(value=str(self.cfg.get("mode", "n10-qpsk-r1/3")))
-        self.mode_cb = ttk.Combobox(tf, textvariable=self.mode_var, state="readonly",
-                                    values=list(self.state.transport.modes.keys()), width=18)
-        self.mode_cb.grid(row=2, column=1, sticky="ew", padx=4)
+        tg.addWidget(_mlbl("My Callsign (FROM):"), 1, 0)
+        self.call_edit = QLineEdit(str(self.cfg.get("from_call", "N0CALL")))
+        tg.addWidget(self.call_edit, 1, 1)
 
-        self.dup_var = tk.BooleanVar(value=bool(self.cfg.get("dup_ctrl", False)))
-        ttk.Checkbutton(tf, text="DUP Control (+3 dB ctrl)", variable=self.dup_var).grid(row=3, column=0, columnspan=2, sticky="w", pady=2)
+        tg.addWidget(_mlbl("Data2G Submode:"), 2, 0)
+        self.mode_cb = QComboBox()
+        self.mode_cb.addItems(list(self.state.transport.modes.keys()))
+        self.mode_cb.setCurrentText(str(self.cfg.get("mode", "n10-qpsk-r1/3")))
+        tg.addWidget(self.mode_cb, 2, 1)
 
-        ttk.Label(tf, text="Loopback Loss %:", style="Muted.TLabel").grid(row=4, column=0, sticky="w", pady=4)
-        loss_f = ttk.Frame(tf, style="Card.TFrame")
-        loss_f.grid(row=4, column=1, sticky="ew", padx=4)
+        self.dup_chk = QCheckBox("DUP Control (+3 dB ctrl)")
+        self.dup_chk.setChecked(bool(self.cfg.get("dup_ctrl", False)))
+        tg.addWidget(self.dup_chk, 3, 0, 1, 2)
+
+        tg.addWidget(_mlbl("Loopback Loss %:"), 4, 0)
+        loss_row = QHBoxLayout()
         init_loss = int(round(float(self.cfg.get("loopback_loss", 0.0)) * 100))
-        self.loss_var = tk.IntVar(value=init_loss)
-        self.loss_lbl = ttk.Label(loss_f, text=f"{init_loss}%", style="Card.TLabel", width=4)
-        tk.Scale(loss_f, from_=0, to=60, orient="horizontal", variable=self.loss_var, showvalue=False,
-                 bg="#18202a", fg="#e6edf3", troughcolor="#0d1117", highlightthickness=0,
-                 command=lambda v: self.loss_lbl.config(text=f"{int(float(v))}%")).pack(side="left", fill="x", expand=True)
-        self.loss_lbl.pack(side="left")
+        self.loss_slider = QSlider(Qt.Orientation.Horizontal)
+        self.loss_slider.setRange(0, 60)
+        self.loss_slider.setValue(init_loss)
+        self.loss_lbl = QLabel(f"{init_loss}%")
+        self.loss_lbl.setMinimumWidth(36)
+        self.loss_slider.valueChanged.connect(lambda v: self.loss_lbl.setText(f"{v}%"))
+        loss_row.addWidget(self.loss_slider, 1)
+        loss_row.addWidget(self.loss_lbl)
+        tg.addLayout(loss_row, 4, 1)
 
-        ttk.Label(tf, text="Data2G Host/Cmd/KISS:", style="Muted.TLabel").grid(row=5, column=0, sticky="w", pady=4)
-        hc = ttk.Frame(tf, style="Card.TFrame")
-        hc.grid(row=5, column=1, sticky="ew", padx=4)
-        self.host_var = tk.StringVar(value=str(self.cfg.get("d2g_host", "127.0.0.1")))
-        self.cmd_var = tk.StringVar(value=str(self.cfg.get("d2g_cmd_port", 8300)))
-        self.kiss_var = tk.StringVar(value=str(self.cfg.get("d2g_kiss_port", 8100)))
-        ttk.Entry(hc, textvariable=self.host_var, width=11).pack(side="left")
-        ttk.Entry(hc, textvariable=self.cmd_var, width=5).pack(side="left", padx=2)
-        ttk.Entry(hc, textvariable=self.kiss_var, width=5).pack(side="left")
+        tg.addWidget(_mlbl("Data2G Host/Cmd/KISS:"), 5, 0)
+        hc_row = QHBoxLayout()
+        self.host_edit = QLineEdit(str(self.cfg.get("d2g_host", "127.0.0.1")))
+        self.cmd_edit = QLineEdit(str(self.cfg.get("d2g_cmd_port", 8300)))
+        self.cmd_edit.setFixedWidth(58)
+        self.kiss_edit = QLineEdit(str(self.cfg.get("d2g_kiss_port", 8100)))
+        self.kiss_edit.setFixedWidth(58)
+        hc_row.addWidget(self.host_edit, 1)
+        hc_row.addWidget(self.cmd_edit)
+        hc_row.addWidget(self.kiss_edit)
+        tg.addLayout(hc_row, 5, 1)
 
-        ttk.Button(tf, text="Apply / Connect & Save Settings", command=self._apply_config).grid(row=6, column=0, columnspan=2, sticky="ew", pady=(8, 0))
-        tf.columnconfigure(1, weight=1)
+        apply_btn = QPushButton("Apply / Connect && Save Settings")
+        apply_btn.clicked.connect(self._apply_config)
+        tg.addWidget(apply_btn, 6, 0, 1, 2)
+        tg.setColumnStretch(1, 1)
+        mid.addWidget(tf, 1)
 
-        # Right: Codec, Voice Packs, Streaming & PTT
-        pf = ttk.LabelFrame(mid, text="3. Voice Codec, Streaming & Push-To-Talk", style="Card.TLabelframe", padding=10)
-        pf.grid(row=0, column=1, sticky="nsew", padx=(6, 0))
+        # Right: Codec, Voice Packs & PTT
+        pf = QGroupBox("3. Voice Codec, Streaming && Push-To-Talk")
+        pg = QGridLayout(pf)
 
-        ttk.Label(pf, text="TX Codec:", style="Muted.TLabel").grid(row=0, column=0, sticky="w")
-        self.codec_var = tk.StringVar()
-        self.codec_cb = ttk.Combobox(pf, textvariable=self.codec_var, state="readonly", width=38)
-        self.codec_cb.grid(row=0, column=1, sticky="ew", padx=4)
+        pg.addWidget(_mlbl("TX Codec:"), 0, 0)
+        self.codec_cb = QComboBox()
+        pg.addWidget(self.codec_cb, 0, 1)
         self._refresh_codec_choices()
 
-        ttk.Label(pf, text="RX Voice Pack (OOB):", style="Muted.TLabel").grid(row=1, column=0, sticky="w", pady=4)
-        vrow = ttk.Frame(pf, style="Card.TFrame")
-        vrow.grid(row=1, column=1, sticky="ew", padx=4)
-        self.voice_var = tk.StringVar(value=str(self.cfg.get("default_voice", "Jasper")))
-        self.voice_cb = ttk.Combobox(vrow, textvariable=self.voice_var, state="readonly", values=list(KITTEN_VOICES.keys()), width=14)
-        self.voice_cb.pack(side="left", fill="x", expand=True)
-        self.voice_cb.bind("<<ComboboxSelected>>", self._on_voice_selected)
-        self.audition_btn = ttk.Button(vrow, text="Audition", command=self._audition_voice)
-        self.audition_btn.pack(side="left", padx=(6, 0))
+        pg.addWidget(_mlbl("RX Voice Pack (OOB):"), 1, 0)
+        vrow = QHBoxLayout()
+        self.voice_cb = QComboBox()
+        self.voice_cb.addItems(list(KITTEN_VOICES.keys()))
+        self.voice_cb.setCurrentText(str(self.cfg.get("default_voice", "Jasper")))
+        self.voice_cb.currentTextChanged.connect(self._on_voice_selected)
+        vrow.addWidget(self.voice_cb, 1)
+        self.audition_btn = QPushButton("Audition")
+        self.audition_btn.clicked.connect(self._audition_voice)
         if not voice_actor_available():
-            self.audition_btn.state(["disabled"])
+            self.audition_btn.setEnabled(False)
+        vrow.addWidget(self.audition_btn)
+        pg.addLayout(vrow, 1, 1)
 
-        ttk.Label(pf, text="Call→Voice (W1AW=Bruno):", style="Muted.TLabel").grid(row=2, column=0, sticky="w", pady=4)
+        pg.addWidget(_mlbl("Call→Voice (W1AW=Bruno):"), 2, 0)
         saved_map = self.cfg.get("call_voice_map") or {}
         map_str = ", ".join(f"{k}={v}" for k, v in saved_map.items()) if isinstance(saved_map, dict) else ""
-        self.map_var = tk.StringVar(value=map_str)
-        ttk.Entry(pf, textvariable=self.map_var).grid(row=2, column=1, sticky="ew", padx=4)
+        self.map_edit = QLineEdit(map_str)
+        pg.addWidget(self.map_edit, 2, 1)
 
-        # Streaming TX & block/TOT row
-        srow = ttk.Frame(pf, style="Card.TFrame")
-        srow.grid(row=3, column=0, columnspan=2, sticky="ew", pady=4)
-        self.live_tx_var = tk.BooleanVar(value=bool(self.cfg.get("live_tx", True)))
-        self.preview_var = tk.BooleanVar(value=bool(self.cfg.get("preview_tx", False)))
-        ttk.Checkbutton(srow, text="Live Stream TX (phrase / frame)",
-                        variable=self.live_tx_var, command=self._on_live_tx_toggle).pack(side="left")
-        ttk.Label(srow, text="Block:", style="Muted.TLabel").pack(side="left", padx=(8, 3))
+        srow = QHBoxLayout()
+        self.live_tx_chk = QCheckBox("Live Stream TX (phrase / frame)")
+        self.live_tx_chk.setChecked(bool(self.cfg.get("live_tx", True)))
+        self.live_tx_chk.toggled.connect(self._on_live_tx_toggle)
+        srow.addWidget(self.live_tx_chk)
+        srow.addWidget(_mlbl("Block:"))
+        self.block_cb = QComboBox()
+        self.block_cb.addItems(list(BLOCK_CW_CHOICES.keys()))
         saved_cws = int(self.cfg.get("block_cws", 2))
         init_blk = next((k for k, v in BLOCK_CW_CHOICES.items() if v == saved_cws), "2 CWs (~1.9s)")
-        self.block_var = tk.StringVar(value=init_blk)
-        ttk.Combobox(srow, textvariable=self.block_var, state="readonly",
-                     values=list(BLOCK_CW_CHOICES.keys()), width=13).pack(side="left")
-        ttk.Label(srow, text="TOT:", style="Muted.TLabel").pack(side="left", padx=(8, 2))
-        self.tot_var = tk.StringVar(value=f"{int(self.cfg.get('tx_timeout_s', 60))}s")
-        ttk.Combobox(srow, textvariable=self.tot_var, state="readonly",
-                     values=["30s", "60s", "120s", "180s"], width=5).pack(side="left")
+        self.block_cb.setCurrentText(init_blk)
+        srow.addWidget(self.block_cb)
+        srow.addWidget(_mlbl("TOT:"))
+        self.tot_cb = QComboBox()
+        self.tot_cb.addItems(["30s", "60s", "120s", "180s"])
+        self.tot_cb.setCurrentText(f"{int(self.cfg.get('tx_timeout_s', 60))}s")
+        srow.addWidget(self.tot_cb)
+        pg.addLayout(srow, 3, 0, 1, 2)
 
-        opts = ttk.Frame(pf, style="Card.TFrame")
-        opts.grid(row=4, column=0, columnspan=2, sticky="w", pady=2)
-        self.nato_var = tk.BooleanVar(value=bool(self.cfg.get("nato_prompt", True)))
-        self.autoplay_var = tk.BooleanVar(value=bool(self.cfg.get("autoplay_rx", True)))
-        self.hold_ptt_var = tk.BooleanVar(value=bool(self.cfg.get("ptt_hold_mode", False)))
-        ttk.Checkbutton(opts, text="Preview TX", variable=self.preview_var,
-                        command=self._on_preview_toggle).pack(side="left", padx=(0, 8))
-        ttk.Checkbutton(opts, text="Auto-play RX", variable=self.autoplay_var).pack(side="left", padx=(0, 8))
-        ttk.Checkbutton(opts, text="NATO prompt", variable=self.nato_var).pack(side="left", padx=(0, 8))
-        ttk.Checkbutton(opts, text="Hold-to-Talk", variable=self.hold_ptt_var,
-                        command=self._update_ptt_bindings).pack(side="left")
+        opts = QHBoxLayout()
+        self.preview_chk = QCheckBox("Preview TX")
+        self.preview_chk.setChecked(bool(self.cfg.get("preview_tx", False)))
+        self.preview_chk.toggled.connect(self._on_preview_toggle)
+        self.autoplay_chk = QCheckBox("Auto-play RX")
+        self.autoplay_chk.setChecked(bool(self.cfg.get("autoplay_rx", True)))
+        self.nato_chk = QCheckBox("NATO prompt")
+        self.nato_chk.setChecked(bool(self.cfg.get("nato_prompt", True)))
+        self.hold_ptt_chk = QCheckBox("Hold-to-Talk")
+        self.hold_ptt_chk.setChecked(bool(self.cfg.get("ptt_hold_mode", False)))
+        self.hold_ptt_chk.toggled.connect(self._update_ptt_mode)
+        opts.addWidget(self.preview_chk)
+        opts.addWidget(self.autoplay_chk)
+        opts.addWidget(self.nato_chk)
+        opts.addWidget(self.hold_ptt_chk)
+        opts.addStretch()
+        pg.addLayout(opts, 4, 0, 1, 2)
 
-        self.ptt_btn = tk.Button(
-            pf, text="CLICK OR PRESS SPACEBAR TO TALK (STREAMING PTT)",
-            bg="#1f6feb", fg="#ffffff", activebackground="#388bfd", activeforeground="#ffffff",
-            font=("Sans", 11, "bold"), relief="flat", pady=12, cursor="hand2",
+        self.ptt_btn = QPushButton("CLICK OR PRESS SPACEBAR TO TALK (STREAMING PTT)")
+        self.ptt_btn.setObjectName("PttButton")
+        self.ptt_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.ptt_btn.pressed.connect(self._on_ptt_pressed)
+        self.ptt_btn.released.connect(self._on_ptt_released)
+        pg.addWidget(self.ptt_btn, 5, 0, 1, 2)
+        self._update_ptt_mode()
+
+        self.tx_status = QLabel("Idle. Ready to stream Voice-Actor (~88 bps) or Acoustic (225 bps).")
+        self.tx_status.setObjectName("MutedLabel")
+        self.tx_status.setWordWrap(True)
+        pg.addWidget(self.tx_status, 6, 0, 1, 2)
+
+        # Preview confirmation box
+        self.prev_widget = QWidget()
+        prev_lay = QVBoxLayout(self.prev_widget)
+        prev_lay.setContentsMargins(0, 4, 0, 0)
+        self.prev_lbl = QLabel("")
+        self.prev_lbl.setWordWrap(True)
+        self.prev_lbl.setStyleSheet(
+            "background-color: #2d2310; color: #f2cc60; padding: 6px 8px; border-radius: 4px; font-size: 9pt;"
         )
-        self.ptt_btn.grid(row=5, column=0, columnspan=2, sticky="ew", pady=(8, 4))
-        self._update_ptt_bindings()
+        prev_lay.addWidget(self.prev_lbl)
+        pbtns = QHBoxLayout()
+        confirm_btn = QPushButton("Transmit Now")
+        confirm_btn.setObjectName("ConfirmBtn")
+        confirm_btn.clicked.connect(self._confirm_tx)
+        cancel_btn = QPushButton("Cancel")
+        cancel_btn.clicked.connect(self._cancel_preview)
+        pbtns.addWidget(confirm_btn)
+        pbtns.addWidget(cancel_btn)
+        pbtns.addStretch()
+        prev_lay.addLayout(pbtns)
+        self.prev_widget.hide()
+        pg.addWidget(self.prev_widget, 7, 0, 1, 2)
+        pg.setColumnStretch(1, 1)
+        mid.addWidget(pf, 1)
+        root_lay.addLayout(mid)
 
-        self.tx_status = ttk.Label(pf, text="Idle. Ready to stream Voice-Actor (~88 bps) or Acoustic (225 bps).", style="Muted.TLabel", wraplength=480)
-        self.tx_status.grid(row=6, column=0, columnspan=2, sticky="w")
+        # --- Row 3: Received Overs ---
+        rf = QGroupBox(f"4. Received Overs (QSO log: {qso_log_path()})")
+        rf_lay = QHBoxLayout(rf)
+        heads = ["#", "UTC", "FROM", "Codec / Mode", "SNR", "Pkts", "Infill", "RX Voice", "Decode"]
+        self.rx_table = QTableWidget(0, len(heads))
+        self.rx_table.setHorizontalHeaderLabels(heads)
+        self.rx_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.rx_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.rx_table.verticalHeader().setVisible(False)
+        widths = [36, 68, 86, 220, 68, 66, 58, 170, 68]
+        for i, w in enumerate(widths):
+            self.rx_table.setColumnWidth(i, w)
+        self.rx_table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+        rf_lay.addWidget(self.rx_table, 1)
 
-        # Preview confirmation bar
-        self.prev_frame = ttk.Frame(pf, style="Card.TFrame")
-        self.prev_lbl = tk.Label(self.prev_frame, text="", bg="#2d2310", fg="#f2cc60",
-                                 justify="left", anchor="w", wraplength=480, padx=8, pady=6, font=("Sans", 9))
-        self.prev_lbl.pack(fill="x")
-        pbtns = ttk.Frame(self.prev_frame, style="Card.TFrame")
-        pbtns.pack(fill="x", pady=(4, 0))
-        tk.Button(pbtns, text="Transmit Now", bg="#238636", fg="#fff", relief="flat", padx=12, pady=4,
-                  font=("Sans", 9, "bold"), command=self._confirm_tx).pack(side="left")
-        tk.Button(pbtns, text="Cancel", bg="#30363d", fg="#e6edf3", relief="flat", padx=10, pady=4,
-                  command=self._cancel_preview).pack(side="left", padx=6)
-        pf.columnconfigure(1, weight=1)
-
-        # --- Row 3: Received Overs + Export WAV / QSO Log ---
-        rf = ttk.LabelFrame(self.root, text=f"4. Received Overs (QSO log: {qso_log_path()})", style="Card.TLabelframe", padding=8)
-        rf.pack(fill="both", expand=True, padx=12, pady=6)
-        cols = ("id", "utc", "from", "codec", "snr", "pkts", "infill", "voice", "ms")
-        self.rx_tree = ttk.Treeview(rf, columns=cols, show="headings", height=7)
-        heads = [("id", "#", 32), ("utc", "UTC", 64), ("from", "FROM", 82), ("codec", "Codec / Mode", 235),
-                 ("snr", "SNR", 62), ("pkts", "Pkts", 62), ("infill", "Infill", 56), ("voice", "RX Voice", 170), ("ms", "Decode", 64)]
-        for c, txt, w in heads:
-            self.rx_tree.heading(c, text=txt)
-            self.rx_tree.column(c, width=w, anchor="w")
-        self.rx_tree.pack(side="left", fill="both", expand=True)
-        rbtns = ttk.Frame(rf, style="Card.TFrame")
-        rbtns.pack(side="left", fill="y", padx=(8, 0))
-        ttk.Button(rbtns, text="Replay Selected", command=self._replay_selected).pack(fill="x", pady=2)
-        ttk.Button(rbtns, text="Replay Latest", command=self._replay_latest).pack(fill="x", pady=2)
-        ttk.Button(rbtns, text="Save WAV...", command=self._save_selected_wav).pack(fill="x", pady=(8, 2))
+        rbtns = QVBoxLayout()
+        b_rep = QPushButton("Replay Selected")
+        b_rep.clicked.connect(self._replay_selected)
+        b_lat = QPushButton("Replay Latest")
+        b_lat.clicked.connect(self._replay_latest)
+        b_sav = QPushButton("Save WAV...")
+        b_sav.clicked.connect(self._save_selected_wav)
+        rbtns.addWidget(b_rep)
+        rbtns.addWidget(b_lat)
+        rbtns.addSpacing(8)
+        rbtns.addWidget(b_sav)
+        rbtns.addStretch()
+        rf_lay.addLayout(rbtns)
+        root_lay.addWidget(rf, 1)
 
         # --- Row 4: Event Log ---
-        lf = ttk.LabelFrame(self.root, text="Data2G / Transport Event Log", style="Card.TLabelframe", padding=6)
-        lf.pack(fill="x", padx=12, pady=(0, 10))
-        self.log_txt = tk.Text(lf, height=5, bg="#0d1117", fg="#8b949e", font=("Monospace", 9),
-                               relief="flat", state="disabled")
-        self.log_txt.pack(fill="x")
+        lf = QGroupBox("Data2G / Transport Event Log")
+        lf_lay = QVBoxLayout(lf)
+        self.log_box = QPlainTextEdit()
+        self.log_box.setObjectName("LogBox")
+        self.log_box.setReadOnly(True)
+        self.log_box.setMaximumHeight(110)
+        lf_lay.addWidget(self.log_box)
+        root_lay.addWidget(lf)
 
-        self.root.bind("<space>", self._on_space)
+        # Spacebar shortcut for toggle PTT
+        self._space_sc = QShortcut(QKeySequence(Qt.Key.Key_Space), self)
+        self._space_sc.activated.connect(self._on_space)
 
-    def _update_ptt_bindings(self):
-        self.ptt_btn.unbind("<ButtonPress-1>")
-        self.ptt_btn.unbind("<ButtonRelease-1>")
-        if self.hold_ptt_var.get():
-            self.ptt_btn.config(command=lambda: None)
-            self.ptt_btn.bind("<ButtonPress-1>", lambda _e: self._start_ptt())
-            self.ptt_btn.bind("<ButtonRelease-1>", lambda _e: self._stop_ptt())
-            if not self.recording:
-                self.ptt_btn.config(text="PRESS AND HOLD TO TALK (HOLD-TO-TALK PTT)")
+    def _set_ptt_style(self, state: str, text: str) -> None:
+        self.ptt_btn.setText(text)
+        self.ptt_btn.setProperty("state", state)
+        self.ptt_btn.style().unpolish(self.ptt_btn)
+        self.ptt_btn.style().polish(self.ptt_btn)
+
+    def _update_ptt_mode(self) -> None:
+        if not self.recording and not self._busy:
+            if self.hold_ptt_chk.isChecked():
+                self._set_ptt_style("idle", "PRESS AND HOLD TO TALK (HOLD-TO-TALK PTT)")
+            else:
+                self._set_ptt_style("idle", "CLICK OR PRESS SPACEBAR TO TALK (STREAMING PTT)")
+
+    def _on_ptt_pressed(self) -> None:
+        if self.hold_ptt_chk.isChecked():
+            self._start_ptt()
         else:
-            self.ptt_btn.config(command=self._toggle_ptt)
-            if not self.recording:
-                self.ptt_btn.config(text="CLICK OR PRESS SPACEBAR TO TALK (STREAMING PTT)")
+            self._toggle_ptt()
 
-    def _apply_saved_state(self):
-        # Always start safely in Loopback if saved transport was data2g and Data2G isn't running yet
+    def _on_ptt_released(self) -> None:
+        if self.hold_ptt_chk.isChecked():
+            self._stop_ptt()
+
+    def _on_space(self) -> None:
+        if isinstance(self.focusWidget(), QLineEdit):
+            return
+        if not self.hold_ptt_chk.isChecked():
+            self._toggle_ptt()
+
+    def _apply_saved_state(self) -> None:
         cfg = {
             "transport": self.cfg.get("transport", "loopback"),
-            "from_call": self.call_var.get(),
-            "mode": self.mode_var.get(),
-            "dup_ctrl": bool(self.dup_var.get()),
-            "loopback_loss": self.loss_var.get() / 100.0,
-            "default_voice": self.voice_var.get(),
+            "from_call": self.call_edit.text(),
+            "mode": self.mode_cb.currentText(),
+            "dup_ctrl": bool(self.dup_chk.isChecked()),
+            "loopback_loss": self.loss_slider.value() / 100.0,
+            "default_voice": self.voice_cb.currentText(),
             "call_voice_map": self._parse_call_map(),
-            "stream_block_cws": BLOCK_CW_CHOICES.get(self.block_var.get(), 2),
-            "d2g_host": self.host_var.get(),
-            "d2g_cmd_port": int(self.cmd_var.get()),
-            "d2g_kiss_port": int(self.kiss_var.get()),
+            "stream_block_cws": BLOCK_CW_CHOICES.get(self.block_cb.currentText(), 2),
+            "d2g_host": self.host_edit.text(),
+            "d2g_cmd_port": int(self.cmd_edit.text() or 8300),
+            "d2g_kiss_port": int(self.kiss_edit.text() or 8100),
         }
         try:
             self.state.configure(cfg)
         except Exception:
-            # Graceful fallback to safe loopback if Data2G daemon isn't running at launch
-            self.tr_var.set("loopback")
+            self.tr_cb.setCurrentText("loopback")
             cfg["transport"] = "loopback"
             self.state.configure(cfg)
             self.state._log("INFO", "Data2G not running at startup — started in Loopback Dry-Run")
 
     def _parse_call_map(self) -> dict[str, str]:
         cmap = {}
-        for part in self.map_var.get().split(","):
+        for part in self.map_edit.text().split(","):
             if "=" in part:
                 k, v = part.split("=", 1)
                 if k.strip() and v.strip():
                     cmap[k.strip().upper()] = v.strip()
         return cmap
 
-    def _save_current_settings(self):
+    def _save_current_settings(self) -> None:
         try:
-            tot_s = int(self.tot_var.get().rstrip("s"))
+            tot_s = int(self.tot_cb.currentText().rstrip("s"))
         except Exception:
             tot_s = 60
         save_settings({
-            "from_call": self.call_var.get().strip().upper() or "N0CALL",
-            "transport": self.tr_var.get(),
-            "d2g_host": self.host_var.get().strip() or "127.0.0.1",
-            "d2g_cmd_port": int(self.cmd_var.get() or 8300),
-            "d2g_kiss_port": int(self.kiss_var.get() or 8100),
-            "mode": self.mode_var.get(),
-            "dup_ctrl": bool(self.dup_var.get()),
-            "loopback_loss": self.loss_var.get() / 100.0,
-            "codec": self._label_to_codec.get(self.codec_var.get(), "voice_actor"),
-            "live_tx": bool(self.live_tx_var.get()),
-            "block_cws": BLOCK_CW_CHOICES.get(self.block_var.get(), 2),
-            "preview_tx": bool(self.preview_var.get()),
-            "autoplay_rx": bool(self.autoplay_var.get()),
-            "nato_prompt": bool(self.nato_var.get()),
-            "ptt_hold_mode": bool(self.hold_ptt_var.get()),
+            "from_call": self.call_edit.text().strip().upper() or "N0CALL",
+            "transport": self.tr_cb.currentText(),
+            "d2g_host": self.host_edit.text().strip() or "127.0.0.1",
+            "d2g_cmd_port": int(self.cmd_edit.text() or 8300),
+            "d2g_kiss_port": int(self.kiss_edit.text() or 8100),
+            "mode": self.mode_cb.currentText(),
+            "dup_ctrl": bool(self.dup_chk.isChecked()),
+            "loopback_loss": self.loss_slider.value() / 100.0,
+            "codec": self._label_to_codec.get(self.codec_cb.currentText(), "voice_actor"),
+            "live_tx": bool(self.live_tx_chk.isChecked()),
+            "block_cws": BLOCK_CW_CHOICES.get(self.block_cb.currentText(), 2),
+            "preview_tx": bool(self.preview_chk.isChecked()),
+            "autoplay_rx": bool(self.autoplay_chk.isChecked()),
+            "nato_prompt": bool(self.nato_chk.isChecked()),
+            "ptt_hold_mode": bool(self.hold_ptt_chk.isChecked()),
             "tx_timeout_s": tot_s,
-            "rx_gain": self.vol_var.get() / 100.0,
-            "default_voice": self.voice_var.get(),
+            "rx_gain": self.vol_slider.value() / 100.0,
+            "default_voice": self.voice_cb.currentText(),
             "call_voice_map": self._parse_call_map(),
-            "input_device_label": self.in_var.get(),
-            "output_device_label": self.out_var.get(),
-            "tap_device_label": self.tap_var.get(),
-            "soft_rx_enabled": bool(self.soft_rx_var.get()),
+            "input_device_label": self.in_cb.currentText(),
+            "output_device_label": self.out_cb.currentText(),
+            "tap_device_label": self.tap_cb.currentText(),
+            "soft_rx_enabled": bool(self.soft_rx_chk.isChecked()),
         })
 
-    def _on_live_tx_toggle(self):
-        if self.live_tx_var.get():
-            self.preview_var.set(False)
+    def _on_live_tx_toggle(self, checked: bool) -> None:
+        if checked:
+            self.preview_chk.setChecked(False)
 
-    def _on_voice_selected(self, _event=None):
-        vname = self.voice_var.get()
+    def _on_preview_toggle(self, checked: bool) -> None:
+        if checked:
+            self.live_tx_chk.setChecked(False)
+
+    def _on_voice_selected(self, vname: str) -> None:
         if vname:
             self.state.default_voice = vname
             self._save_current_settings()
-            self.tx_status.config(text=f"RX voice pack set to '{vname}'.")
+            self.tx_status.setText(f"RX voice pack set to '{vname}'.")
 
-    def _on_preview_toggle(self):
-        if self.preview_var.get():
-            self.live_tx_var.set(False)
-
-    def _on_live_rx_pcm(self, pcm_int16):
+    def _on_live_rx_pcm(self, pcm_int16) -> None:
         self.rx_active_until = time.monotonic() + 1.0
-        if self.autoplay_var.get():
+        if self.autoplay_chk.isChecked():
             self.player.write(pcm_int16)
 
-    def _on_live_rx_end(self):
+    def _on_live_rx_end(self) -> None:
         self.player.finish_utterance()
 
-    def _audition_voice(self):
-        vname = self.voice_var.get()
-        self.audition_btn.state(["disabled"])
-        self.tx_status.config(text=f"Auditioning voice pack '{vname}'...")
+    def _audition_voice(self) -> None:
+        vname = self.voice_cb.currentText()
+        self.audition_btn.setEnabled(False)
+        self.tx_status.setText(f"Auditioning voice pack '{vname}'...")
 
-        def _worker():
+        def _worker() -> None:
             try:
                 wav = self.state.audition_voice(vname)
                 play_wav_bytes(wav, self._selected_out_id())
-                self.root.after(0, lambda: self.tx_status.config(text=f"Playing voice pack '{vname}' (1 KB OOB)."))
+                self.bridge.audition_done.emit(f"Playing voice pack '{vname}' (1 KB OOB).", "")
             except Exception as e:
-                err_msg = str(e)
-                self.root.after(0, lambda m=err_msg: messagebox.showerror("Voice Pack Error", m))
-            finally:
-                self.root.after(0, lambda: self.audition_btn.state(["!disabled"]))
+                self.bridge.audition_done.emit("", str(e))
 
         threading.Thread(target=_worker, daemon=True).start()
 
-    def _refresh_codec_choices(self):
+    def _on_audition_done(self, ok_msg: str, err_msg: str) -> None:
+        self.audition_btn.setEnabled(True)
+        if err_msg:
+            QMessageBox.critical(self, "Voice Pack Error", err_msg)
+        else:
+            self.tx_status.setText(ok_msg)
+
+    def _refresh_codec_choices(self) -> None:
         self.state.refresh_codecs()
         keys = (
             (["voice_actor_ctc"] if voice_actor_ctc_available() else [])
@@ -576,71 +761,86 @@ class PhonelinkDesktopApp:
         )
         vals = [CODEC_LABELS.get(k, k) for k in keys] or ["(No codec checkpoints in ./models/)"]
         self._label_to_codec = dict(zip(vals, keys))
-        self.codec_cb["values"] = vals
+        prev = self.codec_cb.currentText()
+        self.codec_cb.clear()
+        self.codec_cb.addItems(vals)
         saved_codec = str(self.cfg.get("codec", "voice_actor"))
         saved_lbl = CODEC_LABELS.get(saved_codec)
-        if saved_lbl and saved_lbl in vals and not self.codec_var.get():
-            self.codec_var.set(saved_lbl)
-        elif not self.codec_var.get() or self.codec_var.get() not in vals:
-            self.codec_var.set(vals[0])
+        if saved_lbl and saved_lbl in vals and not prev:
+            self.codec_cb.setCurrentText(saved_lbl)
+        elif prev in vals:
+            self.codec_cb.setCurrentText(prev)
+        else:
+            self.codec_cb.setCurrentIndex(0)
 
-    def _refresh_audio_devices(self, *, apply_saved: bool = False):
+    def _refresh_audio_devices(self, *, apply_saved: bool = False) -> None:
         self.in_devs = list_input_devices(include_monitors=False)
         self.tap_devs = list_input_devices(include_monitors=True)
         self.out_devs = list_output_devices()
         in_labels = [d.label for d in self.in_devs] or ["(No input mic found)"]
         tap_labels = [d.label for d in self.tap_devs] or ["(No audio sources found)"]
         out_labels = [d.label for d in self.out_devs] or ["(Default output)"]
-        self.in_cb["values"] = in_labels
-        self.tap_cb["values"] = tap_labels
-        self.out_cb["values"] = out_labels
+
+        prev_in, prev_tap, prev_out = self.in_cb.currentText(), self.tap_cb.currentText(), self.out_cb.currentText()
+        self.in_cb.clear()
+        self.in_cb.addItems(in_labels)
+        self.tap_cb.clear()
+        self.tap_cb.addItems(tap_labels)
+        self.out_cb.clear()
+        self.out_cb.addItems(out_labels)
 
         if apply_saved:
             if self.cfg.get("input_device_label") in in_labels:
-                self.in_var.set(self.cfg["input_device_label"])
+                self.in_cb.setCurrentText(self.cfg["input_device_label"])
             if self.cfg.get("output_device_label") in out_labels:
-                self.out_var.set(self.cfg["output_device_label"])
+                self.out_cb.setCurrentText(self.cfg["output_device_label"])
             if self.cfg.get("tap_device_label") in tap_labels:
-                self.tap_var.set(self.cfg["tap_device_label"])
+                self.tap_cb.setCurrentText(self.cfg["tap_device_label"])
+        else:
+            if prev_in in in_labels:
+                self.in_cb.setCurrentText(prev_in)
+            if prev_tap in tap_labels:
+                self.tap_cb.setCurrentText(prev_tap)
+            if prev_out in out_labels:
+                self.out_cb.setCurrentText(prev_out)
 
-        if not self.in_var.get() or self.in_var.get() not in in_labels:
+        if self.in_cb.currentText() not in in_labels:
             pref = next((d.label for d in self.in_devs if any(k in d.label.lower() for k in ("mic", "headset", "usb"))), in_labels[0])
-            self.in_var.set(pref)
-        if not self.tap_var.get() or self.tap_var.get() not in tap_labels:
+            self.in_cb.setCurrentText(pref)
+        if self.tap_cb.currentText() not in tap_labels:
             pref = next((d.label for d in self.tap_devs if any(k in d.label.lower() for k in ("rx", "codec", "rig", "sdr", "radio"))), tap_labels[0])
-            self.tap_var.set(pref)
-        if not self.out_var.get() or self.out_var.get() not in out_labels:
-            self.out_var.set(out_labels[0])
+            self.tap_cb.setCurrentText(pref)
         self.player.set_device(self._selected_out_id())
 
     def _selected_in_id(self) -> str | None:
-        lbl = self.in_var.get()
+        lbl = self.in_cb.currentText()
         return next((d.id for d in self.in_devs if d.label == lbl), None)
 
     def _selected_tap_id(self) -> str | None:
-        lbl = self.tap_var.get()
+        lbl = self.tap_cb.currentText()
         return next((d.id for d in self.tap_devs if d.label == lbl), None)
 
     def _selected_out_id(self) -> str | None:
-        lbl = self.out_var.get()
+        lbl = self.out_cb.currentText()
         return next((d.id for d in self.out_devs if d.label == lbl), None)
 
-    def _toggle_soft_rx(self):
-        want = bool(self.soft_rx_var.get())
+    def _toggle_soft_rx(self, want: bool) -> None:
         try:
             self.state.configure_soft_rx(want, self._selected_tap_id())
-            self.tap_status_lbl.config(text="ACTIVE (12 kHz Turbo-JSCD)" if want else "Stopped")
+            self.tap_status_lbl.setText("ACTIVE (12 kHz Turbo-JSCD)" if want else "Stopped")
             self._save_current_settings()
         except Exception as e:
-            self.soft_rx_var.set(False)
-            self.tap_status_lbl.config(text="Error")
-            messagebox.showerror("Soft-RX Tap Error", str(e))
+            self.soft_rx_chk.blockSignals(True)
+            self.soft_rx_chk.setChecked(False)
+            self.soft_rx_chk.blockSignals(False)
+            self.tap_status_lbl.setText("Error")
+            QMessageBox.critical(self, "Soft-RX Tap Error", str(e))
 
-    def _on_vu(self, rms: float, peak: float):
+    def _on_vu(self, rms: float, peak: float) -> None:
         self.vu_rms = rms
         self.vu_peak = peak
 
-    def _toggle_mic_test(self):
+    def _toggle_mic_test(self) -> None:
         if self.recording:
             return
         if not self.mic_testing:
@@ -648,49 +848,39 @@ class PhonelinkDesktopApp:
                 self.recorder = NativeMicRecorder(self._selected_in_id(), on_level=self._on_vu)
                 self.recorder.start(capture=False)
                 self.mic_testing = True
-                self.mic_test_btn.config(text="Stop Mic Test")
-                self.tx_status.config(text=f"Testing mic: {self.in_var.get()} — speak and watch the VU bar!")
+                self.mic_test_btn.setText("Stop Mic Test")
+                self.tx_status.setText(f"Testing mic: {self.in_cb.currentText()} — speak and watch the VU bar!")
             except Exception as e:
-                messagebox.showerror("Mic Error", str(e))
+                QMessageBox.critical(self, "Mic Error", str(e))
         else:
             if self.recorder:
                 self.recorder.stop()
                 self.recorder = None
             self.mic_testing = False
             self.vu_rms = self.vu_peak = 0.0
-            self.mic_test_btn.config(text="Test Mic Level")
-            self.tx_status.config(text="Mic test stopped.")
+            self.mic_test_btn.setText("Test Mic Level")
+            self.tx_status.setText("Mic test stopped.")
 
-    def _on_space(self, event):
-        if isinstance(self.root.focus_get(), (ttk.Entry, tk.Entry)):
-            return
-        if not self.hold_ptt_var.get():
-            self._toggle_ptt()
-            return "break"
-        return None
-
-    def _toggle_ptt(self):
+    def _toggle_ptt(self) -> None:
         if self.recording:
             self._stop_ptt()
         else:
             self._start_ptt()
 
-    def _start_ptt(self):
+    def _start_ptt(self) -> None:
         if self._busy or self.recording:
             return
         if self.mic_testing:
             self._toggle_mic_test()
-        codec = self._label_to_codec.get(self.codec_var.get(), "voice_actor")
+        codec = self._label_to_codec.get(self.codec_cb.currentText(), "voice_actor")
         self._cancel_preview()
         self.player.set_device(self._selected_out_id())
         try:
-            live_tx = bool(self.live_tx_var.get()) and not bool(self.preview_var.get())
-            block_cws = BLOCK_CW_CHOICES.get(self.block_var.get(), 2)
-            nato = bool(self.nato_var.get())
-            # Both Voice-Actor AND Acoustic codecs now support live streaming TX!
+            live_tx = bool(self.live_tx_chk.isChecked()) and not bool(self.preview_chk.isChecked())
+            block_cws = BLOCK_CW_CHOICES.get(self.block_cb.currentText(), 2)
+            nato = bool(self.nato_chk.isChecked())
             self.state.start_stream_tx(codec, live_tx=live_tx, block_cws=block_cws, nato=nato)
             self.streaming_tx_active = True
-
             self.recorder = NativeMicRecorder(
                 self._selected_in_id(), on_level=self._on_vu, on_pcm=self.state.push_stream_tx_pcm,
             )
@@ -698,21 +888,22 @@ class PhonelinkDesktopApp:
             self.recording = True
             self.rec_t0 = time.monotonic()
             lbl = (
-                "RELEASE TO STOP STREAMING" if self.hold_ptt_var.get()
+                "RELEASE TO STOP STREAMING" if self.hold_ptt_chk.isChecked()
                 else ("STREAMING LIVE... PRESS SPACEBAR TO STOP" if live_tx else "RECORDING... CLICK OR PRESS SPACEBAR TO STOP")
             )
-            self.ptt_btn.config(text=lbl, bg="#da3633", activebackground="#f85149")
-            self.tx_status.config(text=f"Streaming ({codec}) from {self.in_var.get()}...")
+            self._set_ptt_style("tx", lbl)
+            self.tx_status.setText(f"Streaming ({codec}) from {self.in_cb.currentText()}...")
         except Exception as e:
             self.state.cancel_stream_tx()
             self.streaming_tx_active = False
-            messagebox.showerror("Mic Capture Error", str(e))
+            QMessageBox.critical(self, "Mic Capture Error", str(e))
 
-    def _stop_ptt(self, *, tot_triggered: bool = False):
+    def _stop_ptt(self, *, tot_triggered: bool = False) -> None:
         if not self.recording:
             return
         self.recording = False
-        self.ptt_btn.config(text="FLUSHING FINAL PHRASE / TAIL...", bg="#6e7681", state="disabled")
+        self.ptt_btn.setEnabled(False)
+        self._set_ptt_style("busy", "FLUSHING FINAL PHRASE / TAIL...")
         if self.recorder:
             self.recorder.stop()
             self.recorder = None
@@ -720,26 +911,22 @@ class PhonelinkDesktopApp:
         self._busy = True
         self.streaming_tx_active = False
 
-        def _finish_worker():
+        def _finish_worker() -> None:
             try:
                 info = self.state.finish_stream_tx()
-                self.root.after(0, lambda: self._on_encode_done(info, None, tot_triggered=tot_triggered))
+                self.bridge.encode_done.emit(info, None, tot_triggered)
             except Exception as e:
-                err_msg = str(e)
-                self.root.after(0, lambda m=err_msg: self._on_encode_done(None, m, tot_triggered=tot_triggered))
+                self.bridge.encode_done.emit(None, str(e), tot_triggered)
 
         threading.Thread(target=_finish_worker, daemon=True).start()
 
-    def _on_encode_done(self, info: dict | None, err: str | None, *, tot_triggered: bool = False):
+    def _on_encode_done(self, info: dict | None, err: str | None, tot_triggered: bool) -> None:
         self._busy = False
-        idle_txt = (
-            "PRESS AND HOLD TO TALK (HOLD-TO-TALK PTT)" if self.hold_ptt_var.get()
-            else "CLICK OR PRESS SPACEBAR TO TALK (STREAMING PTT)"
-        )
-        self.ptt_btn.config(text=idle_txt, bg="#1f6feb", state="normal")
+        self.ptt_btn.setEnabled(True)
+        self._update_ptt_mode()
         tot_note = " [TX TIME-OUT TIMER REACHED]" if tot_triggered else ""
         if err:
-            self.tx_status.config(text=f"Error: {err}{tot_note}")
+            self.tx_status.setText(f"Error: {err}{tot_note}")
             return
         assert info is not None
         if not info.get("transmitted"):
@@ -751,119 +938,122 @@ class PhonelinkDesktopApp:
                 f"{info['codec']}: {info['dur_s']}s -> {info['n_pkts']} KISS pkts "
                 f"({info['wire_bytes']} B = {info['wire_bps']} bps, flush {info['enc_ms']} ms)"
             )
-            self.prev_lbl.config(text="\n".join(lines))
-            self.prev_frame.grid(row=7, column=0, columnspan=2, sticky="ew", pady=(6, 0))
-            self.tx_status.config(text=f"Ready — click 'Transmit Now' to send or 'Cancel'.{tot_note}")
+            self.prev_lbl.setText("\n".join(lines))
+            self.prev_widget.show()
+            self.tx_status.setText(f"Ready — click 'Transmit Now' to send or 'Cancel'.{tot_note}")
         else:
             blk_s = f"{info['blocks']} phr/blks, " if info.get("blocks") else ""
             txt_s = f' — "{info["text"][:80]}"' if info.get("text") else ""
-            self.tx_status.config(
-                text=f"Sent {blk_s}{info['n_pkts']} pkts ({info['wire_bytes']} B, {info['wire_bps']} bps, flush {info['enc_ms']} ms){txt_s}{tot_note}"
+            self.tx_status.setText(
+                f"Sent {blk_s}{info['n_pkts']} pkts ({info['wire_bytes']} B, {info['wire_bps']} bps, flush {info['enc_ms']} ms){txt_s}{tot_note}"
             )
 
-    def _confirm_tx(self):
+    def _confirm_tx(self) -> None:
         self._cancel_preview()
         try:
             info = self.state.confirm_tx()
-            self.tx_status.config(text=f"Transmitted {info['n_pkts']} pkts ({info['wire_bytes']} B, {info['wire_bps']} bps).")
+            self.tx_status.setText(f"Transmitted {info['n_pkts']} pkts ({info['wire_bytes']} B, {info['wire_bps']} bps).")
         except Exception as e:
-            messagebox.showerror("TX Error", str(e))
+            QMessageBox.critical(self, "TX Error", str(e))
 
-    def _cancel_preview(self):
-        self.prev_frame.grid_forget()
+    def _cancel_preview(self) -> None:
+        self.prev_widget.hide()
 
-    def _apply_config(self):
+    def _apply_config(self) -> None:
         try:
             self.state.configure({
-                "transport": self.tr_var.get(),
-                "from_call": self.call_var.get(),
-                "mode": self.mode_var.get(),
-                "dup_ctrl": bool(self.dup_var.get()),
-                "loopback_loss": self.loss_var.get() / 100.0,
-                "default_voice": self.voice_var.get(),
+                "transport": self.tr_cb.currentText(),
+                "from_call": self.call_edit.text(),
+                "mode": self.mode_cb.currentText(),
+                "dup_ctrl": bool(self.dup_chk.isChecked()),
+                "loopback_loss": self.loss_slider.value() / 100.0,
+                "default_voice": self.voice_cb.currentText(),
                 "call_voice_map": self._parse_call_map(),
-                "stream_block_cws": BLOCK_CW_CHOICES.get(self.block_var.get(), 2),
-                "d2g_host": self.host_var.get(),
-                "d2g_cmd_port": int(self.cmd_var.get()),
-                "d2g_kiss_port": int(self.kiss_var.get()),
+                "stream_block_cws": BLOCK_CW_CHOICES.get(self.block_cb.currentText(), 2),
+                "d2g_host": self.host_edit.text(),
+                "d2g_cmd_port": int(self.cmd_edit.text() or 8300),
+                "d2g_kiss_port": int(self.kiss_edit.text() or 8100),
             })
-            self.mode_cb["values"] = list(self.state.transport.modes.keys())
+            cur_mode = self.mode_cb.currentText()
+            self.mode_cb.clear()
+            self.mode_cb.addItems(list(self.state.transport.modes.keys()))
+            self.mode_cb.setCurrentText(cur_mode)
             self._save_current_settings()
         except Exception as e:
-            messagebox.showerror("Transport Error", str(e))
+            QMessageBox.critical(self, "Transport Error", str(e))
 
-    def _replay_selected(self):
-        sel = self.rx_tree.selection()
-        if not sel:
-            return
-        iid = int(self.rx_tree.item(sel[0], "values")[0])
-        if iid in self.rx_wavs:
+    def _selected_rx_id(self) -> int | None:
+        row = self.rx_table.currentRow()
+        if row < 0:
+            return None
+        it = self.rx_table.item(row, 0)
+        return int(it.text()) if it else None
+
+    def _replay_selected(self) -> None:
+        iid = self._selected_rx_id()
+        if iid is not None and iid in self.rx_wavs:
             play_wav_bytes(self.rx_wavs[iid], self._selected_out_id())
 
-    def _replay_latest(self):
+    def _replay_latest(self) -> None:
         if self.rx_wavs:
             iid = max(self.rx_wavs)
             play_wav_bytes(self.rx_wavs[iid], self._selected_out_id())
 
-    def _save_selected_wav(self):
-        sel = self.rx_tree.selection()
-        iid = int(self.rx_tree.item(sel[0], "values")[0]) if sel else (max(self.rx_wavs) if self.rx_wavs else None)
+    def _save_selected_wav(self) -> None:
+        iid = self._selected_rx_id()
+        if iid is None and self.rx_wavs:
+            iid = max(self.rx_wavs)
         if iid is None or iid not in self.rx_wavs:
-            messagebox.showinfo("Save WAV", "No received audio to save yet.")
+            QMessageBox.information(self, "Save WAV", "No received audio to save yet.")
             return
-        fname = filedialog.asksaveasfilename(
-            title="Save Received Audio",
-            defaultextension=".wav",
-            initialfile=f"phonelink_rx_{iid}.wav",
-            filetypes=[("WAV Audio", "*.wav")],
+        fname, _ = QFileDialog.getSaveFileName(
+            self, "Save Received Audio", f"phonelink_rx_{iid}.wav", "WAV Audio (*.wav)"
         )
         if fname:
             with open(fname, "wb") as f:
                 f.write(self.rx_wavs[iid])
-            self.tx_status.config(text=f"Saved RX #{iid} to {fname}")
+            self.tx_status.setText(f"Saved RX #{iid} to {fname}")
 
-    def _draw_vu(self):
-        c = self.vu_canvas
-        w = max(10, c.winfo_width())
-        h = max(10, c.winfo_height())
-        c.delete("all")
+    def _refresh_status_loop(self) -> None:
+        self.vu_widget.set_levels(self.vu_rms, self.vu_peak)
         db = 20.0 * math.log10(max(self.vu_rms, 1e-5))
-        frac = max(0.0, min(1.0, (db + 55.0) / 55.0))
-        pfrac = max(0.0, min(1.0, (20.0 * math.log10(max(self.vu_peak, 1e-5)) + 55.0) / 55.0))
-        color = "#2ea043" if pfrac < 0.8 else ("#d29922" if pfrac < 0.95 else "#f85149")
-        c.create_rectangle(0, 0, int(w * frac), h, fill=color, width=0)
-        if pfrac > 0.02:
-            px = int(w * pfrac)
-            c.create_line(px, 0, px, h, fill="#ffffff", width=2)
         if self.recording or self.mic_testing:
             t_extra = f" ({time.monotonic()-self.rec_t0:.1f}s)" if self.recording else ""
-            self.vu_txt.config(text=f"{db:5.1f} dBFS{t_extra}")
+            self.vu_txt.setText(f"{db:5.1f} dBFS{t_extra}")
         else:
-            self.vu_txt.config(text="— dBFS")
+            self.vu_txt.setText("— dBFS")
 
-    def _refresh_status_loop(self):
-        self._draw_vu()
         now_utc = dt.datetime.now(dt.timezone.utc).strftime("UTC %H:%M:%S")
-        self.utc_lbl.config(text=now_utc)
+        self.utc_lbl.setText(now_utc)
 
-        # TX / RX indicator lamps + TX Time-Out Timer safety watchdog
         if self.recording:
-            self.tx_lamp.config(bg="#da3633", fg="#ffffff")
+            self.tx_lamp.setStyleSheet(
+                "background-color: #da3633; color: #ffffff; padding: 3px 8px; "
+                "border-radius: 4px; font-weight: bold; font-size: 9pt;"
+            )
             try:
-                tot_s = int(self.tot_var.get().rstrip("s"))
+                tot_s = int(self.tot_cb.currentText().rstrip("s"))
             except Exception:
                 tot_s = 60
             if (time.monotonic() - self.rec_t0) >= tot_s:
                 self._stop_ptt(tot_triggered=True)
         else:
-            self.tx_lamp.config(bg="#21262d", fg="#6e7681")
+            self.tx_lamp.setStyleSheet(
+                "background-color: #21262d; color: #6e7681; padding: 3px 8px; "
+                "border-radius: 4px; font-weight: bold; font-size: 9pt;"
+            )
 
         if time.monotonic() < self.rx_active_until:
-            self.rx_lamp.config(bg="#238636", fg="#ffffff")
+            self.rx_lamp.setStyleSheet(
+                "background-color: #238636; color: #ffffff; padding: 3px 8px; "
+                "border-radius: 4px; font-weight: bold; font-size: 9pt;"
+            )
         else:
-            self.rx_lamp.config(bg="#21262d", fg="#6e7681")
+            self.rx_lamp.setStyleSheet(
+                "background-color: #21262d; color: #6e7681; padding: 3px 8px; "
+                "border-radius: 4px; font-weight: bold; font-size: 9pt;"
+            )
 
-        # Live streaming telemetry while talking
         if self.recording and self.streaming_tx_active:
             st_tx = self.state.stream_tx_stats()
             if st_tx is not None:
@@ -871,31 +1061,39 @@ class PhonelinkDesktopApp:
                     warn = " [LOW CONF!]" if st_tx["phrases"] > 0 and st_tx["min_prob"] < 0.35 else ""
                     snippet = st_tx["text"][-70:] if st_tx["text"] else "(listening for phrase pause...)"
                     mode_s = "LIVE PHRASE TX" if st_tx["live_tx"] else "PRE-TRANSCRIBING"
-                    self.tx_status.config(
-                        text=f"{mode_s}: {st_tx['dur_s']:.1f}s | {st_tx['phrases']} phr ({st_tx['wire_bytes']} B){warn} — \"{snippet}\""
+                    self.tx_status.setText(
+                        f"{mode_s}: {st_tx['dur_s']:.1f}s | {st_tx['phrases']} phr ({st_tx['wire_bytes']} B){warn} — \"{snippet}\""
                     )
                 else:
                     if st_tx["live_tx"]:
-                        self.tx_status.config(
-                            text=f"LIVE STREAMING: {st_tx['dur_s']:.1f}s | {st_tx['latents']} latents | "
-                                 f"{st_tx['blocks_sent']} blks ({st_tx['pkts_sent']} pkts, {st_tx['wire_bytes']} B) sent"
+                        self.tx_status.setText(
+                            f"LIVE STREAMING: {st_tx['dur_s']:.1f}s | {st_tx['latents']} latents | "
+                            f"{st_tx['blocks_sent']} blks ({st_tx['pkts_sent']} pkts, {st_tx['wire_bytes']} B) sent"
                         )
                     else:
-                        self.tx_status.config(
-                            text=f"PRE-ENCODING LIVE: {st_tx['dur_s']:.1f}s | {st_tx['latents']} latents ready (instant preview on stop)"
+                        self.tx_status.setText(
+                            f"PRE-ENCODING LIVE: {st_tx['dur_s']:.1f}s | {st_tx['latents']} latents ready (instant preview on stop)"
                         )
 
         s = self.state.status_dict()
         if s.get("last_heard_call") or s.get("last_heard_snr") is not None:
             hc = s.get("last_heard_call") or "—"
             hs = f"{s['last_heard_snr']:+.1f} dB" if s.get("last_heard_snr") is not None else "—"
-            self.heard_lbl.config(text=f"Last Heard: {hc} ({hs})")
+            self.heard_lbl.setText(f"Last Heard: {hc} ({hs})")
 
         tap_s = " + TURBO-RX" if s["soft_rx_enabled"] else ""
         if s["transport"] == "data2g":
-            self.badge_lbl.config(text=f"LIVE DATA2G ({s['mode']}, MTU {s['mtu']}B){tap_s}", bg="#4a3410", fg="#f2cc60")
+            self.badge_lbl.setText(f"LIVE DATA2G ({s['mode']}, MTU {s['mtu']}B){tap_s}")
+            self.badge_lbl.setStyleSheet(
+                "background-color: #4a3410; color: #f2cc60; padding: 3px 10px; "
+                "border-radius: 4px; font-weight: bold; font-size: 9pt;"
+            )
         else:
-            self.badge_lbl.config(text=f"LOOPBACK DRY-RUN ({s['mode']}, loss {int(s['loopback_loss']*100)}%){tap_s}", bg="#1f3a5f", fg="#79c0ff")
+            self.badge_lbl.setText(f"LOOPBACK DRY-RUN ({s['mode']}, loss {int(s['loopback_loss']*100)}%){tap_s}")
+            self.badge_lbl.setStyleSheet(
+                "background-color: #1f3a5f; color: #79c0ff; padding: 3px 10px; "
+                "border-radius: 4px; font-weight: bold; font-size: 9pt;"
+            )
 
         for it in s["rx_items"]:
             iid = it["id"]
@@ -906,22 +1104,23 @@ class PhonelinkDesktopApp:
                 utc_s = dt.datetime.fromtimestamp(it["ts"], tz=dt.timezone.utc).strftime("%H:%M:%S")
                 snr = f"{it['snr_db']:+.1f} dB" if it["snr_db"] is not None else "—"
                 inf = f"{int(it['reconstructed_frac']*100)}%" if it["reconstructed_frac"] > 0 else "0%"
-                self.rx_tree.insert("", 0, values=(
-                    iid, utc_s, it["from_call"], it["kind"], snr,
+                vals = [
+                    str(iid), utc_s, it["from_call"], it["kind"], snr,
                     f"{it['rx_pkts']}/{it['n_pkts']}", inf, it["voice_used"], f"{it['decode_ms']}ms",
-                ))
-                if self.autoplay_var.get() and not it.get("streamed_live"):
+                ]
+                self.rx_table.insertRow(0)
+                for col, v in enumerate(vals):
+                    self.rx_table.setItem(0, col, QTableWidgetItem(v))
+                if self.autoplay_chk.isChecked() and not it.get("streamed_live"):
                     play_wav_bytes(wav_b, self._selected_out_id())
 
         lines = [f"[{e['kind']}] {e['msg']}" for e in s["events"][-12:]]
-        self.log_txt.config(state="normal")
-        self.log_txt.delete("1.0", "end")
-        self.log_txt.insert("1.0", "\n".join(reversed(lines)))
-        self.log_txt.config(state="disabled")
+        txt = "\n".join(reversed(lines))
+        if self.log_box.toPlainText() != txt:
+            self.log_box.setPlainText(txt)
 
-        self.root.after(120, self._refresh_status_loop)
-
-    def _on_close(self):
+    def closeEvent(self, event) -> None:
+        self.timer.stop()
         try:
             self._save_current_settings()
         except Exception:
@@ -930,13 +1129,14 @@ class PhonelinkDesktopApp:
             self.recorder.stop()
         self.state.close()
         self.player.close()
-        self.root.destroy()
+        event.accept()
 
 
-def main():
-    root = tk.Tk()
-    PhonelinkDesktopApp(root)
-    root.mainloop()
+def main() -> None:
+    app = QApplication(sys.argv)
+    win = PhonelinkDesktopApp()
+    win.show()
+    sys.exit(app.exec())
 
 
 if __name__ == "__main__":

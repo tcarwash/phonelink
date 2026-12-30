@@ -9,17 +9,17 @@ pick_python() {
   fi
   for cand in \
     "${VIRTUAL_ENV:+${VIRTUAL_ENV}/bin/python}" \
+    "$(command -v python3 || true)" \
     "$ROOT/.venv/bin/python" \
-    "$HOME/.local/share/phonelink/f5-venv/bin/python" \
-    "$(command -v python3 || true)"; do
+    "$HOME/.local/share/phonelink/f5-venv/bin/python"; do
     if [[ -n "$cand" && -x "$cand" ]]; then
-      if "$cand" -c "import torch, tkinter" >/dev/null 2>&1; then
+      if "$cand" -c "import torch, PySide6" >/dev/null 2>&1; then
         echo "$cand"; return
       fi
     fi
   done
-  echo "ERROR: Could not find a Python with both 'torch' and 'tkinter'." >&2
-  echo "Install PyTorch + Tkinter in your venv, or set PHONELINK_PYTHON=/path/to/python." >&2
+  echo "ERROR: Could not find a Python with both 'torch' and 'PySide6'." >&2
+  echo "Install PyTorch + PySide6 in your venv, or set PHONELINK_PYTHON=/path/to/python." >&2
   exit 1
 }
 
